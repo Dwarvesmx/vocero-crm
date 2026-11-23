@@ -28,7 +28,7 @@ try{
   // Ensayar transición exacta desde journal de producción versionado, sin 0044 ajeno.
   const journal=JSON.parse(readFileSync("drizzle/meta/_journal.json","utf8"));
   const base=join(dir,"base");mkdirSync(join(base,"meta"),{recursive:true});
-  const clip=process.argv.includes("--clip");
+  const clip=process.argv.includes("--clip")||process.argv.includes("--clip-auto");
   const entries=journal.entries.filter(e=>e.idx<(clip?45:44));
   writeFileSync(join(base,"meta/_journal.json"),JSON.stringify({...journal,entries}));
   for(const e of entries)writeFileSync(join(base,e.tag+".sql"),readFileSync(join("drizzle",e.tag+".sql")));
@@ -46,16 +46,16 @@ try{
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","Diagnóstico focalizado INC-01"],local);
  } else if(process.argv.includes("--inc01")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","INC-01"],local);
- } else if(process.argv.includes("--circuit") || process.argv.includes("--clip")){
-  const clip=process.argv.includes("--clip");
+ } else if(process.argv.includes("--circuit") || process.argv.includes("--clip") || process.argv.includes("--clip-auto")){
+  const clip=process.argv.includes("--clip")||process.argv.includes("--clip-auto");
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/lukas-circuito.integration.test.ts"],{...local,
-   CLIP_TEST:clip?"1":"0",
+   CLIP_TEST:clip?"1":"0",CLIP_AUTO_TEST:process.argv.includes("--clip-auto")?"1":"0",
    NEA_COMERCIAL_PATH:process.env.NEA_COMERCIAL_PATH??"../nea-catalogo-consolidado",
    APP_BASE_URL:"http://127.0.0.1:55548",ZERNIO_BASE_URL:"http://127.0.0.1:55548/provider",
    BRAIN_DISPATCH_URL:"http://127.0.0.1:55549/vocero/dispatch",ZERNIO_WHATSAPP_ENABLED:"true",
    ZERNIO_NEA_DISPATCH_ENABLED:"true",ZERNIO_NEA_RESPONSE_ID_ENABLED:"true",ZERNIO_NEA_AUTO_ENABLED:"true",
    CIRCUITO_PYTHON:resolve(process.env.CIRCUITO_PYTHON??"../tmp/nea-test-venv/Scripts/python.exe"),
-   CIRCUITO_REPORT:resolve(process.env.CIRCUITO_REPORT??(clip?"../tmp/evidencia-clip-01.json":"../tmp/evidencia-lukas-circuito.json"))});
+   CIRCUITO_REPORT:resolve(process.env.CIRCUITO_REPORT??(process.argv.includes("--clip-auto")?"../tmp/evidencia-clip-04.json":clip?"../tmp/evidencia-clip-01.json":"../tmp/evidencia-lukas-circuito.json"))});
  } else if(!process.argv.includes("--ui-only")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","tests/unit/nav.test.ts"],local);
   ejecutar(process.execPath,["node_modules/typescript/bin/tsc","--noEmit"],local);

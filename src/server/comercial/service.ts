@@ -9,6 +9,7 @@ import cambiosConciliacion from "./catalogo-conciliacion-v3.json";
 import { previsualizarCatalogo } from "./catalogo-preview";
 import { interpretarAceptacion } from "./aceptacion";
 import { ejecutarClip } from "./clip/cobro";
+import { idPedidoPilotoClip } from "./clip/pedido-piloto";
 import { organizacionClip, pilotoClip } from "./clip/cliente";
 
 export const comercialEnabled = () => process.env.COMERCIAL_V1_ENABLED === "true";
@@ -124,7 +125,7 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
 export async function comercialEjecutar(actor: Actor, input: Comando) {
   habilitado();
   const cmd = comandoSchema.parse(input);
-  if (cmd.action === "clip_enlace" || cmd.action === "clip_estado") return ejecutarClip(actor, cmd);
+  if (cmd.action === "clip_enlace" || cmd.action === "clip_enlace_automatico" || cmd.action === "clip_estado") return ejecutarClip(actor, cmd);
   if (cmd.action === 'solicitar_aprobacion' && cmd.eventoDiagnosticoId) exigirAdmin(actor);
   if (actor.userId) exigirAdmin(actor);
   else if (!["preparar","solicitar_aprobacion","aceptar","contratar"].includes(cmd.action) ||
@@ -434,9 +435,17 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
           result = { cotizacionId: quoteId, version: cmd.version, estado: "aceptada" };
         } else if (cmd.action === "contratar") {
           if (q.estado !== "aceptada" || q.aprobada_version !== cmd.version) throw new ComercialError("falta_aceptacion");
-          await sql`insert into comercial_pedido(id,organization_id,cotizacion_id,version) values(${randomUUID()},${actor.organizationId},${quoteId},${cmd.version}) on conflict(organization_id,cotizacion_id) do nothing`;
+          const piloto = pilotoClip();
+          const idPrevisto = idPedidoPilotoClip(actor.organizationId, cmd.conversationId, quoteId, cmd.version);
+          const coincidePiloto = organizacionClip() === actor.organizationId &&
+            piloto?.conversacion === cmd.conversationId && piloto.pedido === idPrevisto;
+          await sql`insert into comercial_pedido(id,organization_id,cotizacion_id,version)
+            values(${coincidePiloto ? idPrevisto : randomUUID()},${actor.organizationId},${quoteId},${cmd.version})
+            on conflict(organization_id,cotizacion_id) do nothing`;
           const [p] = await sql`select * from comercial_pedido where organization_id=${actor.organizationId} and cotizacion_id=${quoteId}`;
-          result = { pedido: actor.userId ? p : { id:p!.id,cotizacion_id:p!.cotizacion_id,version:p!.version,estado:p!.estado,enlace:p!.enlace } };
+          result = { pedido: actor.userId ? p : { id:p!.id,cotizacion_id:p!.cotizacion_id,version:p!.version,estado:p!.estado,enlace:p!.enlace },
+            ...(!actor.userId && coincidePiloto && p?.id === idPrevisto && p.estado === "pendiente" && !p.enlace && !p.evidencia &&
+              { clipAutomatico: true }) };
         } else if (cmd.action === "pago") {
           exigirAdmin(actor);
           const [p] = await sql`select * from comercial_pedido where organization_id=${actor.organizationId} and cotizacion_id=${quoteId} for update`;

@@ -21,6 +21,7 @@ import * as typing from '@/app/api/bot/typing/route';
 import * as handoff from '@/app/api/bot/handoff/route';
 import * as knowledge from '@/app/api/bot/knowledge/route';
 import * as webhook from '@/app/api/webhooks/zernio-whatsapp/route';
+import { idPedidoPilotoClip } from '@/server/comercial/clip/pedido-piloto';
 import * as webhookClip from '@/app/api/webhooks/clip/route';
 import { guardarZernioWhatsApp } from '@/server/zernio/whatsapp-credenciales';
 import { procesarEvento, detenerBarrido } from '@/server/webhooks/worker';
@@ -36,6 +37,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
   framework.context=new AsyncLocalStorage<Headers>();
   const origin='http://127.0.0.1:55548', key=process.env.BOT_API_KEY!, signature='synthetic-webhook-signature';
   const pruebaClip=process.env.CLIP_TEST==='1', clipId=randomUUID(), pagoId=randomUUID(), refundId=randomUUID();
+  const automatico=process.env.CLIP_AUTO_TEST==='1';
   const urlPago='https://pago.clip.mx/'+clipId, appPublica='https://vocero.example.com';
   let clipPosts=0, clipGets=0, consultaFalla=false, pruebaConcurrente=false, unix=Date.now();
   let checkout: Record<string,unknown>={}, proveedorModo='normal', pagoEstado='approved';
@@ -107,6 +109,11 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     if(phase==='clip_estado' && modelStep===1) return tool('comercial_consultar_cobro',{cotizacionId:quote});
     if(phase==='clip') return {role:'assistant',content:'Sigues con el pedido que ya contrataste. Consulta el enlace de Clip en esta conversación para continuar con ese mismo pedido. El pago todavía está pendiente de confirmación en Vocero.'};
     if(phase==='clip_estado') return {role:'assistant',content:'El pago de tu pedido está confirmado por Clip. Tu contratación sigue vinculada a la misma cotización que aceptaste. Si necesitas revisar el alcance del servicio, sigo a tu disposición.'};
+    if(phase==='contratacion' && automatico) {
+      const contrato=body.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content)).find(m=>m.data?.pedido);
+      expect(contrato?.data?.clip?.ok).toBe(true);
+      return {role:'assistant',content:'Tu pedido quedó registrado y el pago sigue pendiente. El enlace de Clip quedó en cola para este chat. La contratación corresponde exactamente a la cotización aprobada y aceptada.'};
+    }
     const content=phase==='informacion'?'Para una lavandería ofrecemos Servicios y Citas: muestra servicios y precios y permite solicitudes de cita. Puedes consultar el alcance y las condiciones antes de decidir. Por ahora seguimos solo con información.':phase==='cotizacion'?'Servicios y Citas cubre tu lavandería: servicios, precios y solicitudes de cita en la misma propuesta. El precio orientativo es $2,490 MXN y requiere aprobación administrativa. Tu autorización de aviso quedó registrada. Para contratar, primero se aprueba esta propuesta y después aceptas las condiciones; el pago queda pendiente.':'Tu pedido quedó registrado con pago pendiente. La contratación corresponde a la propuesta aprobada que aceptaste por este chat. No hay pago confirmado ni enlace de cobro disponible todavía.';
     return {role:'assistant',content};
   }
@@ -128,6 +135,9 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
           let send=sends.find(s=>s.requestKey===requestKey);
           if(!send){send={requestKey,id:`wamid-salida-${sends.length+1}`,attempts:0};sends.push(send);}
           send.attempts=Number(send.attempts)+1;
+          if(automatico && String(requestKey).startsWith('comercial-clip:') && send.attempts===1) {
+            res.writeHead(503,{'content-type':'application/json'});res.end('{"error":"fallo temporal sintético"}');return;
+          }
           res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({success:true,data:{messageId:send.id}}));return;
         }
         res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({messages:[],pagination:{hasMore:false}}));return;
@@ -137,7 +147,9 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
         if(path.startsWith('/api/auth/'))return getAuth().handler(request);
         const handler=routes[path]?.[req.method??'GET'] as ((r:Request)=>Promise<Response>)|undefined;
         if(!handler)throw Error('Ruta sin puente: '+path);
-        if(pruebaClip && phase==='clip' && !pruebaConcurrente && path==='/api/bot/comercial' && req.method==='POST' && JSON.parse(raw).action==='clip_enlace'){
+        if(pruebaClip && !pruebaConcurrente && path==='/api/bot/comercial' && req.method==='POST' &&
+          ((automatico && phase==='contratacion' && JSON.parse(raw).action==='clip_enlace_automatico') ||
+           (!automatico && phase==='clip' && JSON.parse(raw).action==='clip_enlace'))){
           pruebaConcurrente=true;
           const rival=new Request(request.url,{method:'POST',headers,body:JSON.stringify({...JSON.parse(raw),requestKey:'rival-clip'})});
           const [primera,segunda]=await Promise.all([handler(request),handler(rival)]);
@@ -266,9 +278,36 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     const [delivered]=await sql`select status from message where id=${jobs[0]!.message_id}`;expect(delivered!.status).toBe('delivered');
     const sentCount=sends.length;await barrerEnviosWhatsAppZernio();expect(sends).toHaveLength(sentCount);
     checks.push({transicion:'aprobacion_outbox_ack',approval,jobs,estadoFinal:delivered!.status});
+    const baseOriginal=process.env.APP_BASE_URL;
+    function activarClip() {
+      process.env.CLIP_CHECKOUT_ENABLED='true';process.env.CLIP_CHECKOUT_ORG_ID=org;
+      process.env.CLIP_CHECKOUT_API_KEY='local-api';process.env.CLIP_CHECKOUT_SECRET_KEY='local-secret';
+      process.env.CLIP_CHECKOUT_METODOS_VERIFICADOS='debit,credit,cash';
+      process.env.APP_BASE_URL=appPublica;
+    }
+    const previsto=idPedidoPilotoClip(org,conv,quote,1);
+    if(automatico){
+      expect(idPedidoPilotoClip(org,conv,quote,2)).not.toBe(previsto);
+      activarClip();
+      process.env.CLIP_CHECKOUT_PILOT_CONVERSATION_ID=conv;
+      process.env.CLIP_CHECKOUT_PILOT_ORDER_ID=previsto;
+    }
     phase='contratacion';await turn(envelope('aceptar','Sí, acepto explícitamente la propuesta aprobada de mi lavandería y quiero contratarla.'));
     state=await request('/api/comercial?conversationId='+conv,undefined,true);
     expect(state.pedidos,JSON.stringify(calls.filter(call=>call.action==='aceptar'||call.action==='contratar'))).toHaveLength(1);
+    if(automatico){
+      expect(state.pedidos[0].id).toBe(previsto);
+      expect(calls.filter(c=>c.action==='clip_enlace_automatico'&&c.status===200)).toHaveLength(1);
+      expect(calls.filter(c=>c.action==='clip_enlace')).toHaveLength(0);
+      expect(clipPosts).toBe(1);
+      const [job]=await sql`select status,attempts from zernio_whatsapp_outbox where request_key like 'comercial-clip:%'`;
+      expect(job).toEqual({status:'pendiente',attempts:1});
+      await sql`update zernio_whatsapp_outbox set not_before=clock_timestamp()-interval '1 second' where request_key like 'comercial-clip:%'`;
+      await barrerEnviosWhatsAppZernio();
+      const [retry]=await sql`select status,attempts from zernio_whatsapp_outbox where request_key like 'comercial-clip:%'`;
+      expect(retry).toEqual({status:'completado',attempts:2});
+      report.clipAutomatico={pedidoPendiente:true,posts:clipPosts,enviosLogicos:1,intentosZernio:2};
+    }
     expect(state.pedidos[0]).toMatchObject({cotizacion_id:quote,version:1,estado:'pendiente',enlace:null,evidencia:null});
     expect(state.cotizaciones).toHaveLength(3);
     expect(state.cotizaciones.filter((q:{id:string;version:number})=>previousIds.includes(q.id)).every((q:{version:number})=>q.version===1)).toBe(true);
@@ -278,12 +317,11 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       const post=(path:string, body:unknown, apiKey=key)=>fetch(origin+path,{method:'POST',headers:{'content-type':'application/json','x-api-key':apiKey},body:JSON.stringify(body)});
       const aviso=(extra:Record<string,unknown>={})=>({id:randomUUID(),api_version:'1.0',payment_request_id:clipId,
         resource:'CHECKOUT',resource_status:'COMPLETED',attempts:1,sent_date:new Date().toISOString(),...extra});
-      expect((await post('/api/webhooks/clip',aviso())).status).toBe(404);
-      const previousBase=process.env.APP_BASE_URL;
-      process.env.CLIP_CHECKOUT_ENABLED='true';process.env.CLIP_CHECKOUT_ORG_ID=org;
-      process.env.CLIP_CHECKOUT_API_KEY='local-api';process.env.CLIP_CHECKOUT_SECRET_KEY='local-secret';
-      process.env.CLIP_CHECKOUT_METODOS_VERIFICADOS='debit,credit,cash';
-      process.env.APP_BASE_URL=appPublica;
+      if(!automatico) expect((await post('/api/webhooks/clip',aviso())).status).toBe(404);
+      const previousBase=baseOriginal;
+      activarClip();
+      delete process.env.CLIP_CHECKOUT_PILOT_CONVERSATION_ID;
+      delete process.env.CLIP_CHECKOUT_PILOT_ORDER_ID;
       const consulta='/api/bot/comercial?conversationId='+conv;
       expect((await request(consulta)).clipDisponible).toBeUndefined();
       const desautorizado={action:'clip_enlace',conversationId:conv,cotizacionId:quote,mensajeId:'sin-despacho',dispatchId:'sin-despacho',requestKey:'sin-piloto'};
@@ -307,6 +345,15 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       expect((await post(hook,{payment_request_id:clipId})).status).toBe(400);
       const enviadas=calls.filter(c=>c.action==='clip_enlace' && c.status===200);
       const command=enviadas[0]!.command as Record<string,unknown>;
+      if(automatico){
+        const auto=calls.find(c=>c.action==='clip_enlace_automatico'&&c.status===200)!.command as Record<string,unknown>;
+        expect((await post('/api/bot/comercial',{...command,action:'clip_enlace_automatico'})).status).toBe(403);
+        await sql`update conversation set last_inbound_at=clock_timestamp()-interval '25 hours' where id=${conv}`;
+        expect((await post('/api/bot/comercial',auto)).status).toBe(422);
+        await sql`update conversation set last_inbound_at=clock_timestamp()-interval '1 minute' where id=${conv}`;
+        expect((await post('/api/bot/comercial',{...auto,conversationId:'otro-hilo'})).status).toBe(403);
+        expect((await post('/api/bot/comercial',auto)).status).toBe(200);
+      }
       const repeats=await Promise.all([post('/api/bot/comercial',{...command,requestKey:'concurrent-1'}),post('/api/bot/comercial',{...command,requestKey:'concurrent-2'})]);
       expect(repeats.map(r=>r.status)).toEqual([200,200]);
       expect(clipPosts).toBe(1);
@@ -380,7 +427,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       // Pedidos sintéticos adicionales para probar un rechazo HTTP definitivo y el POST sin respuesta.
       process.env.APP_BASE_URL=appPublica;
       for (const [modo, esperado] of [['rechazo','creacion_rechazada'],['incierto','incierto']] as const) {
-        const cotizacionId=randomUUID(), pedidoId=randomUUID();
+        const cotizacionId=randomUUID(), pedidoId=automatico?idPedidoPilotoClip(org,conv,cotizacionId,1):randomUUID();
         await sql`insert into comercial_cotizacion(id,organization_id,conversation_id,contact_id,version,estado,aprobada_version,accepted_message_id)
           select ${cotizacionId},organization_id,conversation_id,contact_id,version,estado,aprobada_version,accepted_message_id
           from comercial_cotizacion where id=${quote}`;
@@ -389,10 +436,19 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
         await sql`insert into comercial_pedido(id,organization_id,cotizacion_id,version) values(${pedidoId},${org},${cotizacionId},1)`;
         proveedorModo=modo;
         const anteriores=clipPosts;
-        const body={...command,cotizacionId,requestKey:'creacion-'+modo};
+        const origen=automatico?calls.find(c=>c.action==='clip_enlace_automatico'&&c.status===200)!.command as Record<string,unknown>:command;
+        const body={...origen,cotizacionId,requestKey:'creacion-'+modo};
         expect((await post('/api/bot/comercial',body)).status).toBe(403);
         expect(clipPosts).toBe(anteriores);
         process.env.CLIP_CHECKOUT_PILOT_ORDER_ID=pedidoId;
+        if(automatico && modo==='rechazo'){
+          await sql`update comercial_version set snapshot=jsonb_set(snapshot,'{unico}','null'::jsonb) where cotizacion_id=${cotizacionId}`;
+          const invalido=await post('/api/bot/comercial',body);
+          expect(invalido.status).toBe(422);
+          expect((await invalido.json()).error.code).toBe('clip_importe_no_disponible');
+          await sql`update comercial_version set snapshot=jsonb_set(snapshot,'{unico}',to_jsonb(${q.snapshot.unico}::int)) where cotizacion_id=${cotizacionId}`;
+          expect(clipPosts).toBe(anteriores);
+        }
         expect(await (await post('/api/bot/comercial',body)).json()).toMatchObject({estado:esperado,estadoPedido:'pendiente'});
         expect(await (await post('/api/bot/comercial',{...body,requestKey:'reintentar-'+modo})).json()).toMatchObject({estado:esperado});
         expect(clipPosts).toBe(anteriores+1);
@@ -419,8 +475,8 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     expect(await sql`select id from nea_circuito.pending_send where delivered_at is null and abandoned_at is null`).toHaveLength(0);
     expect(await sql`select id from message where ai_generated`).toHaveLength(pruebaClip?6:3);
     expect(report.despachos).toHaveLength(pruebaClip?5:3);expect(report.nea).toHaveLength(pruebaClip?5:3);expect(sends).toHaveLength(pruebaClip?7:4);
-    expect(sends.every(s=>s.attempts===1)).toBe(true);
-    expect(calls.filter(c=>c.status===422)).toHaveLength(0);
+    expect(sends.every(s=>s.attempts===(automatico&&String(s.requestKey).startsWith('comercial-clip:')?2:1))).toBe(true);
+    expect(calls.filter(c=>c.status===422)).toHaveLength(automatico?2:0);
     expect(calls.filter(c=>c.action==='responder'&&c.status!==200)).toHaveLength(0);
     report.duplicados={cotizacionesNuevas:state.cotizaciones.length-2,consentimientos:consent.length,pedidos:state.pedidos.length,avisos:jobs.length,detectados:0};
     report.estado='LISTO';

@@ -12,6 +12,7 @@ import {
   text,
   timestamp,
   uniqueIndex,
+  uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -42,6 +43,31 @@ export const comercialPedido = pgTable("comercial_pedido", {
 }, t => [unique().on(t.organizationId,t.cotizacionId), foreignKey({columns:[t.organizationId,t.cotizacionId],foreignColumns:[comercialCotizacion.organizationId,comercialCotizacion.id]}).onDelete("restrict"),
   check("comercial_pago_estado_ck",sql`${t.estado} in ('pendiente','en_verificacion','pagado','cancelado')`),
   check("comercial_pago_evidencia_ck",sql`${t.estado} <> 'pagado' or (${t.evidencia} is not null and length(trim(${t.evidencia})) > 0)`)]);
+export const comercialCobroClip = pgTable("comercial_cobro_clip", {
+  pedidoId: text("pedido_id").primaryKey().references(() => comercialPedido.id, { onDelete: "restrict" }),
+  organizationId: comercialOrg(),
+  intentoId: uuid("intento_id").notNull().unique(),
+  clipId: uuid("clip_id").unique(),
+  url: text("url"),
+  importe: integer("importe").notNull(),
+  moneda: text("moneda").notNull().default("MXN"),
+  estado: text("estado").notNull(),
+  metodo: text("metodo"),
+  recibo: text("recibo"),
+  transaccionId: uuid("transaccion_id"),
+  incidencia: text("incidencia"),
+  incidenciaId: uuid("incidencia_id"),
+  jobId: text("job_id"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  providerUpdatedAt: timestamp("provider_updated_at"),
+  expiresAt: timestamp("expires_at"),
+  verifiedAt: timestamp("verified_at"),
+  confirmedAt: timestamp("confirmed_at"),
+}, t => [
+  check("comercial_cobro_clip_importe_check", sql`${t.importe} >= 100`),
+  check("comercial_cobro_clip_moneda_check", sql`${t.moneda} = 'MXN'`),
+  check("comercial_cobro_clip_estado_check", sql`${t.estado} IN ('creando','incierto','creacion_rechazada','generado','en_verificacion','pagado','vencido','cancelado')`),
+]);
 export const comercialEvento = pgTable("comercial_evento", {
   id: text("id").primaryKey(), organizationId: comercialOrg(), cotizacionId: text("cotizacion_id"),
   actor: text("actor").notNull(), action: text("action").notNull(), data: jsonb("data").notNull(),

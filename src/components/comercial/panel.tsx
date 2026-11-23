@@ -10,11 +10,26 @@ import { urlDeConversacion } from "@/lib/avisos-sistema";
 import type { Comando, Producto, Propuesta, Snapshot } from "@/server/comercial/contracts";
 
 type Cotizacion = { id: string; conversation_id: string; contact_id: string; version: number; estado: string; snapshot: Snapshot; consentimiento?: {registrado:boolean}; aviso?: {estado:string} | null };
-type Pedido = { id: string; cotizacion_id: string; version: number; estado: string; enlace: string | null; evidencia: string | null };
+type CobroClip = {
+  clip_id: string | null; importe: number; moneda: string; estado: string; url: string | null;
+  metodo: string | null; recibo: string | null; incidencia: string | null; envio: string | null;
+  expires_at: string | null; verified_at: string | null;
+};
+const estadoClip: Record<string, string> = {
+  creando: "Creación en curso", incierto: "Creación por verificar", creacion_rechazada: "Creación rechazada",
+  generado: "Enlace generado", en_verificacion: "Pago en verificación", pagado: "Pago confirmado",
+  vencido: "Enlace vencido", cancelado: "Enlace cancelado",
+};
+const envioClip: Record<string, string> = {
+  pendiente: "En cola", procesando: "En proceso", completado: "Enviado", fallido: "Falló", cancelado: "Bloqueado",
+};
+const incidenciaClip: Record<string, string> = { reembolsado: "Reembolso confirmado", reembolso_parcial: "Reembolso parcial", disputa: "Disputa confirmada" };
+const fechaClip = (value: string) => new Intl.DateTimeFormat("es-MX", { dateStyle: "short", timeStyle: "short" }).format(new Date(value));
+type Pedido = { clip?: CobroClip | null; id: string; cotizacion_id: string; version: number; estado: string; enlace: string | null; evidencia: string | null };
 type Evento = {id:string;cotizacion_id:string;action:string;actor:string;
   data?:{version?:number;mensajeAvisoId?:string;motivo?:string;estado?:string};
   estado_outbox?:string;estado_mensaje?:string;referencia_proveedor?:string;error_envio?:string};
-type Datos = { productos: Producto[]; cotizaciones: Cotizacion[]; pedidos: Pedido[]; eventos: Evento[]; versiones: {version:number;snapshot:Snapshot}[] };
+type Datos = { clipDisponible?: boolean; productos: Producto[]; cotizaciones: Cotizacion[]; pedidos: Pedido[]; eventos: Evento[]; versiones: {version:number;snapshot:Snapshot}[] };
 const dinero = (n: number | null) => n === null ? "Pendiente" : new Intl.NumberFormat("es-MX",{style:"currency",currency:"MXN"}).format(n/100);
 const field = "w-full rounded-md border bg-background p-2 text-sm";
 export function ComercialPanel() {
@@ -129,7 +144,20 @@ export function ComercialPanel() {
       return <article key={p.id} className="min-w-0 space-y-3 break-words [overflow-wrap:anywhere] rounded-lg border p-3 sm:p-4"><h2 className="font-semibold">Pedido {p.id} · {p.estado}</h2><p>Cotización {p.cotizacion_id} · v{p.version}</p>
         {p.enlace && <a className="underline" href={p.enlace} rel="noreferrer" target="_blank">Enlace de cobro autorizado</a>}
         {p.evidencia && <p>Evidencia: {p.evidencia}</p>}
-        {q && !["pagado","cancelado"].includes(p.estado) && <form className="space-y-2" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);enviar({action:"pago",conversationId:q.conversation_id,cotizacionId:q.id,version:q.version,estado:f.get("estado"),...(f.get("enlace")?{enlace:f.get("enlace")} : {}),...(f.get("evidencia")?{evidencia:f.get("evidencia")} : {})});}}>
+        {p.clip && <div className="space-y-1 rounded-md border px-3 py-2 text-sm">
+          <p className="font-medium">Clip · {estadoClip[p.clip.estado]} · {dinero(p.clip.importe)} {p.clip.moneda}</p>
+          {p.clip.incidencia && <p>{incidenciaClip[p.clip.incidencia]}</p>}
+          {p.clip.envio && <p>WhatsApp · {envioClip[p.clip.envio]}</p>}
+          {p.clip.metodo && <p>Medio de pago · {p.clip.metodo === "CASH" ? "Efectivo" : "Tarjeta"}</p>}
+          {p.clip.recibo && <p>Recibo Clip · {p.clip.recibo}</p>}
+          {p.clip.expires_at && <p>Vigencia del enlace · {fechaClip(p.clip.expires_at)}</p>}
+          {p.clip.verified_at && <p>Última consulta a Clip · {fechaClip(p.clip.verified_at)}</p>}
+          {p.clip.url && <a className="block underline" href={p.clip.url} target="_blank" rel="noreferrer">Abrir enlace de Clip</a>}
+          {q && datos.clipDisponible && <Button variant="outline" disabled={busy} onClick={() => enviar({
+            action: "clip_estado", conversationId: q.conversation_id, cotizacionId: q.id,
+          })}>Actualizar estado de Clip</Button>}
+        </div>}
+        {q && (!p.clip || p.clip.estado === "creacion_rechazada") && !["pagado","cancelado"].includes(p.estado) && <form className="space-y-2" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);enviar({action:"pago",conversationId:q.conversation_id,cotizacionId:q.id,version:q.version,estado:f.get("estado"),...(f.get("enlace")?{enlace:f.get("enlace")} : {}),...(f.get("evidencia")?{evidencia:f.get("evidencia")} : {})});}}>
           <label className="block">Estado de pago<select name="estado" defaultValue={p.estado} className={field}><option value="pendiente">Pendiente de pago</option><option value="en_verificacion">Pago en verificación</option><option value="pagado">Pagado</option><option value="cancelado">Cancelado</option></select></label>
           <label className="block">Enlace HTTPS aprobado<Input name="enlace" type="url" defaultValue={p.enlace??""}/></label><label className="block">Evidencia revisada (referencia)<Input name="evidencia" defaultValue={p.evidencia??""}/></label><Button disabled={busy}>Guardar cobro</Button>
         </form>}

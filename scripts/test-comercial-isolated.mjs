@@ -28,7 +28,8 @@ try{
   // Ensayar transición exacta desde journal de producción versionado, sin 0044 ajeno.
   const journal=JSON.parse(readFileSync("drizzle/meta/_journal.json","utf8"));
   const base=join(dir,"base");mkdirSync(join(base,"meta"),{recursive:true});
-  const entries=journal.entries.filter(e=>e.idx<44);
+  const clip=process.argv.includes("--clip");
+  const entries=journal.entries.filter(e=>e.idx<(clip?45:44));
   writeFileSync(join(base,"meta/_journal.json"),JSON.stringify({...journal,entries}));
   for(const e of entries)writeFileSync(join(base,e.tag+".sql"),readFileSync(join("drizzle",e.tag+".sql")));
   await migrate(drizzle(sql),{migrationsFolder:base});
@@ -38,21 +39,23 @@ try{
   await migrate(drizzle(sql),{migrationsFolder:base}); // Migrador del código anterior: sin downgrade.
   const [count]=await sql`select count(*)::int as n from drizzle.__drizzle_migrations`;
   const [sentinel]=await sql`select name from organization where id='sentinela'`;
-  if(count.n!==45||sentinel.name!=="Registro previo sintético")throw Error("Migración no conserva base");
-  console.log("Migración base 0000–0043 → 0044 comercial aplicada dos veces; migrador anterior compatible; journal 45, fila previa conservada.");
+  if(count.n!==46||sentinel.name!=="Registro previo sintético")throw Error("Migración no conserva base");
+  console.log("Migración a 0045 aplicada y reejecutada; migrador anterior compatible; journal 46, fila previa conservada.");
  }finally{await sql.end();}
  if(process.argv.includes("--inc01-diagnostico")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","Diagnóstico focalizado INC-01"],local);
  } else if(process.argv.includes("--inc01")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","INC-01"],local);
- } else if(process.argv.includes("--circuit")){
+ } else if(process.argv.includes("--circuit") || process.argv.includes("--clip")){
+  const clip=process.argv.includes("--clip");
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/lukas-circuito.integration.test.ts"],{...local,
+   CLIP_TEST:clip?"1":"0",
    NEA_COMERCIAL_PATH:process.env.NEA_COMERCIAL_PATH??"../nea-catalogo-consolidado",
    APP_BASE_URL:"http://127.0.0.1:55548",ZERNIO_BASE_URL:"http://127.0.0.1:55548/provider",
    BRAIN_DISPATCH_URL:"http://127.0.0.1:55549/vocero/dispatch",ZERNIO_WHATSAPP_ENABLED:"true",
    ZERNIO_NEA_DISPATCH_ENABLED:"true",ZERNIO_NEA_RESPONSE_ID_ENABLED:"true",ZERNIO_NEA_AUTO_ENABLED:"true",
    CIRCUITO_PYTHON:resolve(process.env.CIRCUITO_PYTHON??"../tmp/nea-test-venv/Scripts/python.exe"),
-   CIRCUITO_REPORT:resolve(process.env.CIRCUITO_REPORT??"../tmp/evidencia-lukas-circuito.json")});
+   CIRCUITO_REPORT:resolve(process.env.CIRCUITO_REPORT??(clip?"../tmp/evidencia-clip-01.json":"../tmp/evidencia-lukas-circuito.json"))});
  } else if(!process.argv.includes("--ui-only")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","tests/unit/nav.test.ts"],local);
   ejecutar(process.execPath,["node_modules/typescript/bin/tsc","--noEmit"],local);
@@ -63,7 +66,7 @@ try{
   // Base nueva de UI, auth real. No comparte prospectos con los tests del dominio.
   const create=postgres(dsn,{max:1,onnotice(){}});
   await create`create database comercial_ui`;await create.end();
-  const ui={...local,DATABASE_URL:dsn.replace("/postgres","/comercial_ui"),COMERCIAL_BOT_ORG_ID:"disabled-for-ui"};
+  const ui={...local,DATABASE_URL:dsn.replace("/postgres","/comercial_ui"),COMERCIAL_BOT_ORG_ID:"disabled-for-ui",CLIP_TEST:process.argv.includes("--clip")?"1":"0"};
   const dbui=postgres(ui.DATABASE_URL,{max:1,onnotice(){},connection:{TimeZone:"UTC"}});
   try{await migrate(drizzle(dbui),{migrationsFolder:resolve("drizzle")});}finally{await dbui.end();}
   const logPath=join(dir,"next-local.log"),logFd=openSync(logPath,"a");

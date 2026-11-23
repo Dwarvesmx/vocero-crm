@@ -1,4 +1,5 @@
 import { caducarDemosConversacionales } from "@/server/demo-center/infra/whatsapp-lifecycle";
+import { motivoBloqueoClip } from "@/server/comercial/clip/cobro";
 import { prepararAvisosComerciales, motivoBloqueoAviso } from "@/server/comercial/avisos";
 import { and, eq, lte, or, sql } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
@@ -112,7 +113,8 @@ export async function procesarEnvioZernioReservado(job: Job) {
   const db = getDb();
   const aviso = job.requestKey.startsWith('comercial-aviso:');
   try {
-    const bloqueo = aviso ? await motivoBloqueoAviso(job.id) : null;
+    const bloqueo = aviso ? await motivoBloqueoAviso(job.id) :
+      job.requestKey.startsWith("comercial-clip:") ? await motivoBloqueoClip(job) : null;
     if (bloqueo) {
       await db.transaction(async tx => {
         const [cancelado] = await tx.update(schema.zernioWhatsappOutbox).set({status:'cancelado',leasedUntil:null,updatedAt:new Date()})

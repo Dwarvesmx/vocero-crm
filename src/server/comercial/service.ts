@@ -8,6 +8,8 @@ import semilla from "./catalogo-v3.json";
 import cambiosConciliacion from "./catalogo-conciliacion-v3.json";
 import { previsualizarCatalogo } from "./catalogo-preview";
 import { interpretarAceptacion } from "./aceptacion";
+import { ejecutarClip } from "./clip/cobro";
+import { organizacionClip, pilotoClip } from "./clip/cliente";
 
 export const comercialEnabled = () => process.env.COMERCIAL_V1_ENABLED === "true";
 function habilitado() { if (!comercialEnabled()) throw new ComercialError("no_disponible",404); }
@@ -88,6 +90,22 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
     const pedidos = await sql`select p.* from comercial_pedido p join comercial_cotizacion q on q.id=p.cotizacion_id and q.organization_id=p.organization_id
       where p.organization_id=${actor.organizationId} and (${conversationId ?? null}::text is null or q.conversation_id=${conversationId ?? null})
       and (${cotizacionId ?? null}::text is null or q.id=${cotizacionId ?? null}) order by p.created_at desc limit 100`;
+    const piloto = pilotoClip();
+    const clipDisponible = organizacionClip() === actor.organizationId &&
+      (Boolean(actor.userId) || Boolean(piloto && piloto.conversacion === conversationId));
+    if (actor.userId && pedidos.length) {
+      const cobros = await sql`select cc.pedido_id,cc.clip_id,cc.importe,cc.moneda,
+        case when cc.estado='generado' and cc.expires_at<=clock_timestamp() then 'vencido'
+             when cc.estado='creando' and cc.created_at<clock_timestamp()-interval '30 seconds' then 'incierto'
+             else cc.estado end as estado,
+        cc.metodo,cc.recibo,cc.transaccion_id,
+        cc.incidencia,cc.created_at,cc.expires_at,cc.verified_at,cc.confirmed_at,j.status as envio,
+        case when cc.estado in ('generado','en_verificacion') and cc.expires_at>clock_timestamp() then cc.url end as url
+        from comercial_cobro_clip cc
+        left join zernio_whatsapp_outbox j on j.id=cc.job_id and j.organization_id=cc.organization_id
+        where cc.organization_id=${actor.organizationId} and cc.pedido_id in ${sql(pedidos.map(p => p.id))}`;
+      for (const pedido of pedidos) pedido.clip = cobros.find(c => c.pedido_id === pedido.id) ?? null;
+    }
     // Historial interno no se devuelve al bot: puede contener motivos administrativos.
     const eventos = actor.userId ? await sql`select e.*, j.status as estado_outbox, j.attempts as intentos,
       m.status as estado_mensaje, m.wa_message_id as referencia_proveedor, m.error as error_envio
@@ -99,13 +117,14 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
     const versiones = actor.userId && cotizacionId ? await sql`select version,snapshot,created_at from comercial_version
       where organization_id=${actor.organizationId} and cotizacion_id=${cotizacionId} order by version` : [];
     return { productos: actor.userId ? productos : productos.filter(p => p.activo), cotizaciones,
-      negociacionActiva, nuevoProyectoPendiente:Boolean(proyectoNuevo), pedidos: actor.userId ? pedidos : pedidos.map(p => ({ id:p.id,cotizacion_id:p.cotizacion_id,version:p.version,estado:p.estado,enlace:p.enlace })), eventos, versiones };
+      ...(clipDisponible && { clipDisponible: true }), negociacionActiva, nuevoProyectoPendiente:Boolean(proyectoNuevo), pedidos: actor.userId ? pedidos : pedidos.map(p => ({ id:p.id,cotizacion_id:p.cotizacion_id,version:p.version,estado:p.estado,enlace:p.enlace })), eventos, versiones };
   });
 }
 
 export async function comercialEjecutar(actor: Actor, input: Comando) {
   habilitado();
   const cmd = comandoSchema.parse(input);
+  if (cmd.action === "clip_enlace" || cmd.action === "clip_estado") return ejecutarClip(actor, cmd);
   if (cmd.action === 'solicitar_aprobacion' && cmd.eventoDiagnosticoId) exigirAdmin(actor);
   if (actor.userId) exigirAdmin(actor);
   else if (!["preparar","solicitar_aprobacion","aceptar","contratar"].includes(cmd.action) ||
@@ -422,6 +441,8 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
           exigirAdmin(actor);
           const [p] = await sql`select * from comercial_pedido where organization_id=${actor.organizationId} and cotizacion_id=${quoteId} for update`;
           if (!p) throw new ComercialError("falta_contratacion");
+          const [clip] = await sql`select 1 from comercial_cobro_clip where organization_id=${actor.organizationId} and pedido_id=${p.id} and estado<>'creacion_rechazada'`;
+          if (clip) throw new ComercialError("clip_gestionado_por_proveedor");
           if (["pagado","cancelado"].includes(p.estado)) throw new ComercialError("pago_terminal");
           if (cmd.estado === "pagado" && !cmd.evidencia) throw new ComercialError("falta_evidencia",422);
           const enlace = cmd.enlace ? enlaceSeguro(cmd.enlace) : p.enlace;

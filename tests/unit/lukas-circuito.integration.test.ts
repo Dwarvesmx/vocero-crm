@@ -21,6 +21,7 @@ import * as typing from '@/app/api/bot/typing/route';
 import * as handoff from '@/app/api/bot/handoff/route';
 import * as knowledge from '@/app/api/bot/knowledge/route';
 import * as webhook from '@/app/api/webhooks/zernio-whatsapp/route';
+import * as webhookClip from '@/app/api/webhooks/clip/route';
 import { guardarZernioWhatsApp } from '@/server/zernio/whatsapp-credenciales';
 import { procesarEvento, detenerBarrido } from '@/server/webhooks/worker';
 import { tanda, detenerWorker } from '@/server/dispatch/worker';
@@ -34,20 +35,50 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
   expect(String(identity!.dir).replaceAll('\\','/')).toContain('/tmp/comercial-pg-');
   framework.context=new AsyncLocalStorage<Headers>();
   const origin='http://127.0.0.1:55548', key=process.env.BOT_API_KEY!, signature='synthetic-webhook-signature';
+  const pruebaClip=process.env.CLIP_TEST==='1', clipId=randomUUID(), pagoId=randomUUID(), refundId=randomUUID();
+  const urlPago='https://pago.clip.mx/'+clipId, appPublica='https://vocero.example.com';
+  let clipPosts=0, clipGets=0, consultaFalla=false, pruebaConcurrente=false, unix=Date.now();
+  let checkout: Record<string,unknown>={}, proveedorModo='normal', pagoEstado='approved';
+  const huérfano=randomUUID();
   const calls:Record<string,unknown>[]=[], sends:Record<string,unknown>[]=[], checks:Record<string,unknown>[]=[];
   const neaPath=resolve(process.env.NEA_COMERCIAL_PATH??'../nea-catalogo-consolidado');
   const revision=(cwd:string)=>execFileSync('git',['rev-parse','HEAD'],{cwd,windowsHide:true,encoding:'utf8'}).trim();
-  const report:Record<string,unknown>={estado:'BLOQUEADO',fecha:new Date().toISOString(),fuentes:{vocero:revision(resolve('.')),nea:revision(neaPath)},entorno:'PostgreSQL 16 local descartable, datos sintéticos',simulaciones:['Respuestas HTTP OpenRouter','Aceptación HTTP y ACK firmado de Zernio'],calls,sends,checks};
+  const report:Record<string,unknown>={estado:'BLOQUEADO',fecha:new Date().toISOString(),fuentes:{vocero:revision(resolve('.')),nea:revision(neaPath)},entorno:'PostgreSQL 16 local descartable, datos sintéticos',simulaciones:['Respuestas HTTP OpenRouter','Aceptación HTTP y ACK firmado de Zernio',...(pruebaClip?['Clip Checkout, pagos y reembolsos']:[])],calls,sends,checks};
   let cookie='',org='',conv='',quote='',phase='informacion',modelStep=0,child:ReturnType<typeof spawn>|undefined,childLog='';
   const routes:Record<string,Record<string,unknown>>={
     '/api/comercial':comercial,'/api/bot/comercial':botComercial,'/api/bot/context':context,
     '/api/bot/profile':profile,'/api/bot/messages':messages,'/api/bot/typing':typing,
-    '/api/bot/handoff':handoff,'/api/bot/knowledge':knowledge,'/api/webhooks/zernio-whatsapp':webhook,
+    '/api/bot/handoff':handoff,'/api/bot/knowledge':knowledge,'/api/webhooks/zernio-whatsapp':webhook,'/api/webhooks/clip':webhookClip,
   };
   const realFetch=globalThis.fetch;
   let perderAckDespacho=false;
   vi.stubGlobal('fetch',async(input:Parameters<typeof fetch>[0],init?:RequestInit)=>{
     const url=new URL(input instanceof Request?input.url:String(input));
+    if(pruebaClip && url.hostname==='api.payclip.com'){
+      expect(new Headers(init?.headers).get('authorization')).toBe('Basic '+Buffer.from('local-api:local-secret').toString('base64'));
+      if(url.pathname==='/v2/checkout' && init?.method==='POST'){
+        clipPosts++;
+        await new Promise(resolve=>setTimeout(resolve,100));
+        const body=JSON.parse(String(init.body));
+        expect(body).toMatchObject({currency:'MXN',metadata:{external_reference:expect.any(String)},
+          custom_payment_options:{payment_method_types:['debit','credit','cash']}});
+        const id=proveedorModo==='incierto'?huérfano:clipId;
+        checkout={...body,payment_request_id:id,payment_request_url:'https://pago.clip.mx/'+id,status:'CHECKOUT_CREATED',
+          modified_at:new Date(unix).toISOString(),expires_at:new Date(unix+86400000).toISOString()};
+        if(proveedorModo==='rechazo') return Response.json({error:'rechazo sintético'},{status:400});
+        if(proveedorModo==='incierto') throw Error('Clip creó el enlace y se perdió la respuesta');
+        return Response.json(checkout);
+      }
+      if(url.pathname==='/v2/checkout/'+checkout.payment_request_id){
+        clipGets++;
+        return consultaFalla ? Response.json({error:'sintético'},{status:503}) : Response.json(checkout);
+      }
+      if(url.pathname==='/payments/'+pagoId) return Response.json({id:pagoId,receipt_no:'clip-local',currency:'MXN',amount:checkout.amount,
+        payment_method:{type:'credit_card',card:{bin:'campo descartado'}},status:pagoEstado});
+      if(url.pathname==='/refunds/'+refundId) return Response.json({id:refundId,status:'approved',amount:checkout.amount,currency:'MXN',
+        reference:{type:'payment',id:pagoId}});
+      throw Error('Endpoint Clip sin fixture');
+    }
     if(url.hostname!=='127.0.0.1')throw Error('Red externa prohibida');
     if(perderAckDespacho&&url.href===process.env.BRAIN_DISPATCH_URL){
       perderAckDespacho=false;
@@ -72,6 +103,10 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       if(modelStep===1)return tool('comercial_aceptar',{cotizacionId:quote,version:1});
       if(modelStep===2)return tool('comercial_contratar',{cotizacionId:quote,version:1});
     }
+    if(phase==='clip' && modelStep<=2) return tool('comercial_enlace_cobro',{cotizacionId:quote});
+    if(phase==='clip_estado' && modelStep===1) return tool('comercial_consultar_cobro',{cotizacionId:quote});
+    if(phase==='clip') return {role:'assistant',content:'Sigues con el pedido que ya contrataste. Consulta el enlace de Clip en esta conversación para continuar con ese mismo pedido. El pago todavía está pendiente de confirmación en Vocero.'};
+    if(phase==='clip_estado') return {role:'assistant',content:'El pago de tu pedido está confirmado por Clip. Tu contratación sigue vinculada a la misma cotización que aceptaste. Si necesitas revisar el alcance del servicio, sigo a tu disposición.'};
     const content=phase==='informacion'?'Para una lavandería ofrecemos Servicios y Citas: muestra servicios y precios y permite solicitudes de cita. Puedes consultar el alcance y las condiciones antes de decidir. Por ahora seguimos solo con información.':phase==='cotizacion'?'Servicios y Citas cubre tu lavandería: servicios, precios y solicitudes de cita en la misma propuesta. El precio orientativo es $2,490 MXN y requiere aprobación administrativa. Tu autorización de aviso quedó registrada. Para contratar, primero se aprueba esta propuesta y después aceptas las condiciones; el pago queda pendiente.':'Tu pedido quedó registrado con pago pendiente. La contratación corresponde a la propuesta aprobada que aceptaste por este chat. No hay pago confirmado ni enlace de cobro disponible todavía.';
     return {role:'assistant',content};
   }
@@ -102,6 +137,13 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
         if(path.startsWith('/api/auth/'))return getAuth().handler(request);
         const handler=routes[path]?.[req.method??'GET'] as ((r:Request)=>Promise<Response>)|undefined;
         if(!handler)throw Error('Ruta sin puente: '+path);
+        if(pruebaClip && phase==='clip' && !pruebaConcurrente && path==='/api/bot/comercial' && req.method==='POST' && JSON.parse(raw).action==='clip_enlace'){
+          pruebaConcurrente=true;
+          const rival=new Request(request.url,{method:'POST',headers,body:JSON.stringify({...JSON.parse(raw),requestKey:'rival-clip'})});
+          const [primera,segunda]=await Promise.all([handler(request),handler(rival)]);
+          expect([primera.status,segunda.status]).toEqual([200,200]);
+          return primera;
+        }
         return handler(request);
       });
       const text=await response.text();
@@ -152,7 +194,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       if(!pending.length)break;await new Promise(r=>setTimeout(r,50));
     }
     const replies=await sql`select m.text,m.status,j.status as job_status from message m join zernio_whatsapp_outbox j on j.message_id=m.id
-      join dispatch d on d.id=j.source_dispatch_id
+      join dispatch d on d.id=j.source_dispatch_id and j.request_key not like 'comercial-clip:%'
       join message inbound on inbound.id=any(array(select jsonb_array_elements_text(d.message_ids)))
       where m.conversation_id=${conv} and m.ai_generated and inbound.wa_message_id=${payload.message.platformMessageId}`;
     expect(replies,childLog).toHaveLength(1);expect(replies[0]!.status,childLog).toBe('sent');expect(replies[0]!.job_status).toBe('completado');
@@ -183,7 +225,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     const previousIds=previous.map(p=>p.cotizacionId);report.proyectosAnteriores=previousIds;
     child=spawn(process.env.CIRCUITO_PYTHON!,['tests/lukas_circuito_server.py'],{cwd:neaPath,env:{...process.env,PYTHONPATH:neaPath},windowsHide:true,stdio:['ignore','pipe','pipe']});
     child.stderr!.on('data',c=>{childLog+=c;});child.stdout!.on('data',c=>{childLog+=c;});
-    let ready=false;for(let i=0;i<80;i++){try{if((await fetch('http://127.0.0.1:55549/fixture/ready')).ok){ready=true;break;}}catch{}if(child.exitCode!==null)break;await new Promise(r=>setTimeout(r,100));}expect(ready,childLog).toBe(true);
+    let ready=false;for(let i=0;i<300;i++){try{if((await fetch('http://127.0.0.1:55549/fixture/ready')).ok){ready=true;break;}}catch{}if(child.exitCode!==null)break;await new Promise(r=>setTimeout(r,100));}expect(ready,childLog).toBe(true);
     // Autenticación de servicio y firma se verifican sin bypass.
     expect((await fetch(origin+'/api/bot/comercial?conversationId='+conv)).status).toBe(401);
     expect((await fetch('http://127.0.0.1:55549/vocero/dispatch',{method:'POST',body:'{}'})).status).toBe(401);
@@ -232,6 +274,141 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     expect(state.cotizaciones.filter((q:{id:string;version:number})=>previousIds.includes(q.id)).every((q:{version:number})=>q.version===1)).toBe(true);
     const consent=state.eventos.filter((e:{action:string;cotizacion_id:string;data:{mensajeAvisoId?:string}})=>e.action==='solicitar_aprobacion'&&e.cotizacion_id===quote&&e.data.mensajeAvisoId);expect(consent).toHaveLength(1);
     const [source]=await sql`select id from message where wa_message_id='wamid-cotizar'`;expect(consent[0].data.mensajeAvisoId).toBe(source!.id);expect(consent[0].data.version).toBe(1);
+    if(pruebaClip){
+      const post=(path:string, body:unknown, apiKey=key)=>fetch(origin+path,{method:'POST',headers:{'content-type':'application/json','x-api-key':apiKey},body:JSON.stringify(body)});
+      const aviso=(extra:Record<string,unknown>={})=>({id:randomUUID(),api_version:'1.0',payment_request_id:clipId,
+        resource:'CHECKOUT',resource_status:'COMPLETED',attempts:1,sent_date:new Date().toISOString(),...extra});
+      expect((await post('/api/webhooks/clip',aviso())).status).toBe(404);
+      const previousBase=process.env.APP_BASE_URL;
+      process.env.CLIP_CHECKOUT_ENABLED='true';process.env.CLIP_CHECKOUT_ORG_ID=org;
+      process.env.CLIP_CHECKOUT_API_KEY='local-api';process.env.CLIP_CHECKOUT_SECRET_KEY='local-secret';
+      process.env.CLIP_CHECKOUT_METODOS_VERIFICADOS='debit,credit,cash';
+      process.env.APP_BASE_URL=appPublica;
+      const consulta='/api/bot/comercial?conversationId='+conv;
+      expect((await request(consulta)).clipDisponible).toBeUndefined();
+      const desautorizado={action:'clip_enlace',conversationId:conv,cotizacionId:quote,mensajeId:'sin-despacho',dispatchId:'sin-despacho',requestKey:'sin-piloto'};
+      expect((await post('/api/bot/comercial',desautorizado)).status).toBe(403);
+      process.env.CLIP_CHECKOUT_PILOT_CONVERSATION_ID=conv;
+      process.env.CLIP_CHECKOUT_PILOT_ORDER_ID=state.pedidos[0].id;
+      expect((await request(consulta)).clipDisponible).toBe(true);
+      phase='clip';
+      // La URL pública de Clip es sintética; el arnés sigue usando loopback.
+
+      await turn(envelope('clip-pedir','Por favor mándame el enlace de Clip para pagar mi pedido.'));
+      expect(clipPosts,JSON.stringify(calls.filter(c=>c.action==='clip_enlace'))).toBe(1);
+      expect(checkout.amount).toBe(q.snapshot.unico/100);
+      expect(checkout.metadata).toEqual({external_reference:state.pedidos[0].id});
+      const callback=new URL(String(checkout.webhook_url));
+      const hook=callback.pathname+callback.search;
+      const [send]=await sql`select j.status,m.text from zernio_whatsapp_outbox j join message m on m.id=j.message_id
+        where j.request_key like 'comercial-clip:%'`;
+      expect(send).toMatchObject({status:'completado',text:expect.stringContaining(urlPago)});
+      expect(await sql`select id from message where text like ${'%'+urlPago+'%'}`).toHaveLength(1);
+      expect((await post(hook,{payment_request_id:clipId})).status).toBe(400);
+      const enviadas=calls.filter(c=>c.action==='clip_enlace' && c.status===200);
+      const command=enviadas[0]!.command as Record<string,unknown>;
+      const repeats=await Promise.all([post('/api/bot/comercial',{...command,requestKey:'concurrent-1'}),post('/api/bot/comercial',{...command,requestKey:'concurrent-2'})]);
+      expect(repeats.map(r=>r.status)).toEqual([200,200]);
+      expect(clipPosts).toBe(1);
+      expect((await post('/api/bot/comercial',{...command,requestKey:'other',conversationId:'otro-hilo'})).status).toBe(403);
+      expect((await post('/api/bot/comercial',command,'incorrecta')).status).toBe(401);
+      async function estado(estadoClip:string, pedido='pendiente') {
+        const [actual]=await sql`select cc.estado,cc.metodo,cc.incidencia,p.estado as pedido from comercial_cobro_clip cc
+          join comercial_pedido p on p.id=cc.pedido_id where cc.clip_id=${clipId}`;
+        expect(actual).toMatchObject({estado:estadoClip,pedido});
+        return actual!;
+      }
+      function cambiar(status:string, extra:Record<string,unknown>={}) {
+        unix+=1000;
+        checkout={...checkout,status,modified_at:new Date(unix).toISOString(),...extra};
+      }
+      const monto=checkout.amount;
+      cambiar('CHECKOUT_PENDING',{payment_type:'CASH'});
+      const pending=aviso({resource_status:'PENDING',barcode:'descartar',customer_email:'synthetic@example.invalid'});
+      expect((await post(hook,pending)).status).toBe(200);
+      expect(await estado('en_verificacion')).toMatchObject({metodo:'CASH'});
+      expect((await post(hook,pending)).status).toBe(200);
+      cambiar('CHECKOUT_PENDING',{payment_type:null});
+      expect((await post(hook,aviso({resource_status:'PENDING'}))).status).toBe(200);
+      await estado('en_verificacion'); // intento rechazado, enlace aún activo
+      cambiar('CHECKOUT_EXPIRED');
+      expect((await post(hook,aviso({resource_status:'EXPIRED'}))).status).toBe(200);
+      await estado('vencido');
+      cambiar('CHECKOUT_CANCELLED');
+      expect((await post(hook,aviso({resource_status:'CANCELED'}))).status).toBe(200);
+      await estado('cancelado');
+      cambiar('CHECKOUT_COMPLETED',{receipt_no:'clip-local',transaction_id:pagoId,amount:Number(monto)+1});
+      expect((await post(hook,aviso())).status).toBe(503);
+      cambiar('CHECKOUT_COMPLETED',{amount:monto,metadata:{external_reference:'pedido-no-coincide'}});
+      expect((await post(hook,aviso())).status).toBe(503);
+      cambiar('CHECKOUT_COMPLETED',{metadata:{external_reference:state.pedidos[0].id},currency:'USD'});
+      expect((await post(hook,aviso())).status).toBe(503);
+      cambiar('CHECKOUT_COMPLETED',{currency:'MXN',payment_request_id:randomUUID()});
+      expect((await post(hook,aviso())).status).toBe(503);
+      cambiar('CHECKOUT_COMPLETED',{payment_request_id:clipId});
+      consultaFalla=true;expect((await post(hook,aviso())).status).toBe(503);
+      await estado('cancelado');
+      consultaFalla=false;
+      const completion=aviso({transaction_id:pagoId});
+      const confirmed=await Promise.all([post(hook,completion),post(hook,completion)]);
+      expect(confirmed.map(x=>x.status)).toEqual([200,200]);
+      expect(await estado('pagado','pagado')).toMatchObject({metodo:'CARD'});
+      const completado={...checkout};
+      cambiar('CHECKOUT_PENDING');
+      expect((await post(hook,pending)).status).toBe(200);
+      await estado('pagado','pagado');
+      checkout=completado;
+      phase='clip_estado';
+      await turn(envelope('clip-consultar','¿Me confirmas si se registró mi pago de Clip?'));
+      expect(calls.some(c=>c.action==='clip_estado'&&c.status===200)).toBe(true);
+      pagoEstado='disputed';
+      expect((await post(hook,aviso({resource:'REFUND',resource_status:'CREATED',transaction_id:refundId}))).status).toBe(200);
+      expect(await estado('pagado','pagado')).toMatchObject({incidencia:'disputa'});
+      pagoEstado='approved';
+      expect((await post(hook,aviso({resource:'REFUND',resource_status:'APPROVED',transaction_id:refundId}))).status).toBe(200);
+      expect(await estado('pagado','pagado')).toMatchObject({incidencia:'reembolsado'});
+      process.env.APP_BASE_URL=previousBase;
+      state=await request('/api/comercial?conversationId='+conv,undefined,true);
+      expect(state.pedidos[0].clip).toMatchObject({estado:'pagado',incidencia:'reembolsado',recibo:'clip-local',transaccion_id:pagoId,url:null});
+      expect(state.pedidos).toHaveLength(1);expect(state.cotizaciones).toHaveLength(3);
+      expect(state.cotizaciones.find((item:{id:string})=>item.id===quote).snapshot).toEqual(q.snapshot);
+      expect((await sql`select count(*)::int as n from comercial_evento where cotizacion_id=${quote} and action='clip_verificacion' and data->>'estado'='pagado' and data->>'incidencia' is null`)[0]!.n).toBe(1);
+      expect(JSON.stringify(state.pedidos[0].clip)).not.toMatch(/barcode|customer_email|local-secret|campo descartado/);
+      report.clip={posts:clipPosts,gets:clipGets,envios:sends.filter(s=>String(s.requestKey).startsWith('comercial-clip:')).length,
+        estado:state.pedidos[0].clip.estado,incidencia:state.pedidos[0].clip.incidencia};
+
+      // Pedidos sintéticos adicionales para probar un rechazo HTTP definitivo y el POST sin respuesta.
+      process.env.APP_BASE_URL=appPublica;
+      for (const [modo, esperado] of [['rechazo','creacion_rechazada'],['incierto','incierto']] as const) {
+        const cotizacionId=randomUUID(), pedidoId=randomUUID();
+        await sql`insert into comercial_cotizacion(id,organization_id,conversation_id,contact_id,version,estado,aprobada_version,accepted_message_id)
+          select ${cotizacionId},organization_id,conversation_id,contact_id,version,estado,aprobada_version,accepted_message_id
+          from comercial_cotizacion where id=${quote}`;
+        await sql`insert into comercial_version(id,organization_id,cotizacion_id,version,snapshot)
+          select ${randomUUID()},organization_id,${cotizacionId},version,snapshot from comercial_version where cotizacion_id=${quote}`;
+        await sql`insert into comercial_pedido(id,organization_id,cotizacion_id,version) values(${pedidoId},${org},${cotizacionId},1)`;
+        proveedorModo=modo;
+        const anteriores=clipPosts;
+        const body={...command,cotizacionId,requestKey:'creacion-'+modo};
+        expect((await post('/api/bot/comercial',body)).status).toBe(403);
+        expect(clipPosts).toBe(anteriores);
+        process.env.CLIP_CHECKOUT_PILOT_ORDER_ID=pedidoId;
+        expect(await (await post('/api/bot/comercial',body)).json()).toMatchObject({estado:esperado,estadoPedido:'pendiente'});
+        expect(await (await post('/api/bot/comercial',{...body,requestKey:'reintentar-'+modo})).json()).toMatchObject({estado:esperado});
+        expect(clipPosts).toBe(anteriores+1);
+        if(modo==='incierto'){
+          const callback=new URL(String(checkout.webhook_url));
+          const evento=aviso({payment_request_id:huérfano,resource_status:'CREATED'});
+          delete process.env.CLIP_CHECKOUT_PILOT_CONVERSATION_ID;
+          delete process.env.CLIP_CHECKOUT_PILOT_ORDER_ID;
+          expect((await post(callback.pathname+callback.search,evento)).status).toBe(200);
+          const [recuperado]=await sql`select clip_id,estado,job_id from comercial_cobro_clip where pedido_id=${pedidoId}`;
+          expect(recuperado).toEqual({clip_id:huérfano,estado:'generado',job_id:null});
+        }
+      }
+      report.clipRecuperacion={rechazo:'creacion_rechazada',sinRespuesta:'recuperado por webhook',reintentosConNuevoPost:0};
+      process.env.APP_BASE_URL=previousBase;
+    }
     report.organizationId=org;report.conversationId=conv;report.cotizaciones=state.cotizaciones;report.consentimientos=consent;report.pedidos=state.pedidos;
     report.mensajes=await sql`select id,direction,text,status,wa_message_id from message order by created_at`;
     report.despachos=await sql`select id,status,message_ids,attempts from dispatch order by created_at`;
@@ -240,8 +417,8 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     report.eventos=await sql`select id,cotizacion_id,action,data from comercial_evento where cotizacion_id=${quote} order by created_at`;
     report.webhooks=await sql`select id,status,attempts,payload->>'id' as provider_event from webhook_event order by created_at`;
     expect(await sql`select id from nea_circuito.pending_send where delivered_at is null and abandoned_at is null`).toHaveLength(0);
-    expect(await sql`select id from message where ai_generated`).toHaveLength(3);
-    expect(report.despachos).toHaveLength(3);expect(report.nea).toHaveLength(3);expect(sends).toHaveLength(4);
+    expect(await sql`select id from message where ai_generated`).toHaveLength(pruebaClip?6:3);
+    expect(report.despachos).toHaveLength(pruebaClip?5:3);expect(report.nea).toHaveLength(pruebaClip?5:3);expect(sends).toHaveLength(pruebaClip?7:4);
     expect(sends.every(s=>s.attempts===1)).toBe(true);
     expect(calls.filter(c=>c.status===422)).toHaveLength(0);
     expect(calls.filter(c=>c.action==='responder'&&c.status!==200)).toHaveLength(0);

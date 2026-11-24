@@ -7,8 +7,8 @@ import { procesarSalienteWhatsAppZernio } from "@/server/zernio/whatsapp-salient
 import { resolverIngresoComercialWhatsApp } from "@/server/demo-center/infra/whatsapp-selector";
 import { ZERNIO_BASE } from "@/server/zernio";
 import { MAX_COMPROBANTE, mimeComprobante } from "@/server/comercial/spei";
-import { organizacionMetodosPago } from "@/server/comercial/metodos-pago";
-import { pilotoClip } from "@/server/comercial/clip/cliente";
+import { alcanceCobro, cobrosGenerales, organizacionMetodosPago } from "@/server/comercial/metodos-pago";
+
 
 async function descargarComprobante(token: string, cuenta: string, mediaId: string) {
   const query = new URLSearchParams({ accountId: cuenta });
@@ -60,13 +60,18 @@ export async function procesarEntranteWhatsAppZernio(payload: unknown): Promise<
   if (comercial.blocked) return;
   const candidato = evento.message.attachments?.find(a => a.type === "image" || a.type === "document");
   const mediaId = candidato?.payload?.id;
-  const piloto = pilotoClip();
-  const [hiloPiloto] = candidato && piloto && organizacionMetodosPago() === cred.organizationId ? await getSql()`
-    select 1 from conversation where organization_id=${cred.organizationId} and id=${piloto.conversacion}
-      and channel='whatsapp' and channel_thread_ref=${entrada.threadRef} and not is_test` : [];
-  const adjunto = hiloPiloto && mediaId && /^[A-Za-z0-9_-]+$/.test(mediaId)
+  const hilos = candidato && organizacionMetodosPago() === cred.organizationId ? await getSql()`
+    select c.id from conversation c where c.organization_id=${cred.organizationId}
+      and c.channel='whatsapp' and c.channel_thread_ref=${entrada.threadRef} and not c.is_test
+      and (not ${cobrosGenerales(cred.organizationId)} or exists(select 1 from comercial_cotizacion q
+        join comercial_pedido p on p.organization_id=q.organization_id and p.cotizacion_id=q.id
+        join comercial_cobro_spei s on s.organization_id=p.organization_id and s.pedido_id=p.id
+        where q.organization_id=c.organization_id and q.conversation_id=c.id and q.contact_id=c.contact_id))
+    limit 2` : [];
+  const hiloAutorizado = hilos.length === 1 && alcanceCobro(cred.organizationId, hilos[0]!.id);
+  const adjunto = hiloAutorizado && mediaId && /^[A-Za-z0-9_-]+$/.test(mediaId)
     ? await descargarComprobante(cred.token, accountRef, mediaId) : null;
-  if (!entrada.text && !hiloPiloto) throw new Error("Mensaje de WhatsApp no soportado");
+  if (!entrada.text && !hiloAutorizado) throw new Error("Mensaje de WhatsApp no soportado");
   const kind = adjunto?.mimeType === "application/pdf" ? "document" : "image";
   await ingestInboundMessage({
     organizationId: cred.organizationId, identity: comercial.phone

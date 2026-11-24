@@ -1,5 +1,7 @@
 # ModoNext — índice maestro Vocero / Nea
 
+2026-11-24 · CLIP-07 PROBADO en DEV. Alcance comercial por organización, atención de números nuevos con `ALLOWED_WA_IDS` activa y pruebas financieras en PostgreSQL aislado. CLIP-06 en producción según el operador. [Transición, pruebas y reversión](CLIP_07.md).
+
 2026-11-16 · Comercial V1: entrega aislada sobre producción f66a589; catálogo, cotizaciones versionadas, aprobaciones, contrataciones y pago administrativo. Sin despliegue ni habilitación de Lukas. [Implementación, evidencia y publicación](COMERCIAL_V1.md).
 
 Registro técnico público sanitizado. Última actualización: 2026-11-03. Este índice distingue fuente probada, publicación y producción. La bitácora histórica completa continúa fuera de GitHub en el workspace del propietario (`docs/integraciones/ESTADO.md`); no se publican trazas de conversaciones, números, credenciales ni identificadores de infraestructura.

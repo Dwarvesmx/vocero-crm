@@ -13,7 +13,8 @@ const password=randomBytes(24).toString("hex"),passfile=join(dir,"init-pw");
 const bin=process.env.COMERCIAL_PG_BIN??"C:/Program Files/PostgreSQL/16/bin";
 const env=Object.fromEntries(["SystemRoot","WINDIR","PATH","Path","TEMP","TMP","COMSPEC","USERPROFILE","LOCALAPPDATA","APPDATA","ProgramFiles"].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
 const dsn=`postgres://comercial:${password}@127.0.0.1:55546/postgres`;
-const metodos=process.argv.includes("--clip-metodos");
+const general=process.argv.includes("--clip-general");
+const metodos=process.argv.includes("--clip-metodos")||general;
 const local={...env,DATABASE_URL:dsn,APP_BASE_URL:"http://127.0.0.1:55547",BETTER_AUTH_SECRET:"synthetic-commercial-test-secret-only",ENCRYPTION_KEY:Buffer.alloc(32).toString("base64"),META_WEBHOOK_VERIFY_TOKEN:"synthetic-commercial-test",COMERCIAL_TEST:"1",COMERCIAL_V1_ENABLED:"true",COMERCIAL_BOT_ENABLED:"true",COMERCIAL_BOT_ORG_ID:"comercial-test",BOT_API_KEY:"synthetic-commercial-test-bot-key",NEXT_TELEMETRY_DISABLED:"1",MEDIA_DIR:join(dir,"media"),WA_MOCK_ENABLED:"1",NEA_COMERCIAL_PATH:process.env.NEA_COMERCIAL_PATH??"../nea-comercial-v1",COMERCIAL_REAL_MODEL_TEST:process.env.COMERCIAL_REAL_MODEL_TEST??"0",COMERCIAL_REAL_MODEL:process.env.COMERCIAL_REAL_MODEL??"google/gemini-3-flash-preview",COMERCIAL_REAL_CASES:process.env.COMERCIAL_REAL_CASES??""};
 function ejecutar(exe,args,vars=env){const r=spawnSync(exe,args,{env:vars,stdio:"inherit",windowsHide:true,timeout:600000});if(r.error)throw r.error;if(r.status!==0)throw Error(`Falló comando local (${r.status})`);}
 function pg(exe,args){ejecutar(join(bin,exe+(process.platform==="win32"?".exe":"")),args);}
@@ -50,13 +51,14 @@ try{
  } else if(process.argv.includes("--circuit") || process.argv.includes("--clip") || process.argv.includes("--clip-auto") || metodos){
   const clip=process.argv.includes("--clip")||process.argv.includes("--clip-auto")||metodos;
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/lukas-circuito.integration.test.ts"],{...local,
-   CLIP_TEST:clip?"1":"0",CLIP_AUTO_TEST:process.argv.includes("--clip-auto")?"1":"0",CLIP_METODOS_TEST:metodos?"1":"0",
+   CLIP_TEST:clip?"1":"0",CLIP_AUTO_TEST:process.argv.includes("--clip-auto")?"1":"0",CLIP_METODOS_TEST:metodos?"1":"0",CLIP_GENERAL_TEST:general?"1":"0",
+   ALLOWED_WA_IDS:"525500000001",TESTER_WA_IDS:general?"525500000009":"",
    NEA_COMERCIAL_PATH:process.env.NEA_COMERCIAL_PATH??"../nea-catalogo-consolidado",
    APP_BASE_URL:"http://127.0.0.1:55548",ZERNIO_BASE_URL:"http://127.0.0.1:55548/provider",
    BRAIN_DISPATCH_URL:"http://127.0.0.1:55549/vocero/dispatch",ZERNIO_WHATSAPP_ENABLED:"true",
    ZERNIO_NEA_DISPATCH_ENABLED:"true",ZERNIO_NEA_RESPONSE_ID_ENABLED:"true",ZERNIO_NEA_AUTO_ENABLED:"true",
    CIRCUITO_PYTHON:resolve(process.env.CIRCUITO_PYTHON??"../tmp/nea-test-venv/Scripts/python.exe"),
-   CIRCUITO_REPORT:resolve(process.env.CIRCUITO_REPORT??(metodos?"../tmp/evidencia-clip-06-paralelo.json":process.argv.includes("--clip-auto")?"../tmp/evidencia-clip-04.json":clip?"../tmp/evidencia-clip-01.json":"../tmp/evidencia-lukas-circuito.json"))});
+   CIRCUITO_REPORT:resolve(process.env.CIRCUITO_REPORT??(general?"../tmp/evidencia-clip-07.json":metodos?"../tmp/evidencia-clip-06-paralelo.json":process.argv.includes("--clip-auto")?"../tmp/evidencia-clip-04.json":clip?"../tmp/evidencia-clip-01.json":"../tmp/evidencia-lukas-circuito.json"))});
  } else if(!process.argv.includes("--ui-only")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","tests/unit/nav.test.ts"],local);
   ejecutar(process.execPath,["node_modules/typescript/bin/tsc","--noEmit"],local);

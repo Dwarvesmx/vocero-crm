@@ -1,14 +1,46 @@
 import { configClip, pilotoClip } from "./clip/cliente";
 import type { MetodoCobro, Snapshot } from "./contracts";
+import type { TransactionSql } from "postgres";
+import { mencionaPedido } from "./aceptacion";
 
 export function organizacionMetodosPago() {
   return process.env.COMERCIAL_V1_ENABLED === "true" && process.env.COMERCIAL_METODOS_PAGO_ENABLED === "true"
     ? process.env.CLIP_CHECKOUT_ORG_ID || null : null;
 }
 
-export function pilotoMetodosPago(org: string, conversacion: string, pedido: string) {
+export function cobrosGenerales(org: string) {
+  return process.env.COMERCIAL_COBROS_ALCANCE === "organizacion" &&
+    process.env.CLIP_CHECKOUT_ORG_ID === org && process.env.COMERCIAL_BOT_ORG_ID === org;
+}
+
+export function alcanceCobro(org: string, conversacion: string, pedido?: string) {
+  if (cobrosGenerales(org)) return true;
+  if (process.env.COMERCIAL_COBROS_ALCANCE === "organizacion") return false;
   const piloto = pilotoClip();
-  return organizacionMetodosPago() === org && piloto?.conversacion === conversacion && piloto.pedido === pedido;
+  return piloto?.conversacion === conversacion && (pedido === undefined || piloto.pedido === pedido);
+}
+
+export async function identificaPedido(sql: TransactionSql, org: string, conversacion: string, pedido: string, texto: string, soloSpei = false) {
+  const propuestas = await sql<{ id: string | null; cotizacion_id: string; referencia: string | null; snapshot: Snapshot }[]>`
+    select p.id,q.id as cotizacion_id,s.referencia,v.snapshot from comercial_cotizacion q
+    left join comercial_pedido p on q.organization_id=p.organization_id and q.id=p.cotizacion_id
+    join comercial_version v on v.organization_id=q.organization_id and v.cotizacion_id=q.id and v.version=coalesce(p.version,q.version)
+    left join comercial_cobro_spei s on s.organization_id=p.organization_id and s.pedido_id=p.id
+    where q.organization_id=${org} and q.conversation_id=${conversacion}`;
+  const folioCitado = texto.match(/\bfolio\s+([a-f0-9]{8})\b/i)?.[1]?.toLowerCase();
+  const folios = propuestas.filter(p => mencionaPedido(texto, [p.referencia, p.cotizacion_id]) ||
+    (folioCitado && p.cotizacion_id.toLowerCase().startsWith(folioCitado)));
+  if (folios.length || folioCitado || /\b(?:MN[a-f0-9]{16}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\b/i.test(texto))
+    return folios.length === 1 && folios[0]?.id === pedido && (!soloSpei || Boolean(folios[0].referencia));
+  const mencionados = propuestas.filter(p => mencionaPedido(texto, [
+    p.snapshot.especial, ...p.snapshot.conceptos.map(c => c.producto.nombre),
+  ]));
+  const seleccion = mencionados.length ? mencionados : propuestas.filter(p => p.id);
+  return seleccion.length === 1 && seleccion[0]?.id === pedido && (!soloSpei || Boolean(seleccion[0].referencia));
+}
+
+export function metodosPagoAutorizados(org: string, conversacion: string, pedido: string) {
+  return organizacionMetodosPago() === org && alcanceCobro(org, conversacion, pedido);
 }
 
 export function cuentaSpei() {

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getSql } from "@/lib/db";
 import { centavosAMxn } from "@/lib/mxn";
 import { enlaceSeguro } from "./contracts";
+import { cobrosGenerales } from "./metodos-pago";
 
 const destino = z.object({ usuario: z.string().min(1).max(120), conversacion: z.string().min(1).max(120),
   telefono: z.string().regex(/^\+?[1-9]\d{6,14}$/) }).strict();
@@ -71,8 +72,20 @@ async function rutaAviso(sql: TransactionSql, aviso: Aviso) {
   return ruta;
 }
 
-function clienteAceptoAvisos(conversacion: string) {
-  return (process.env.COMERCIAL_WHATSAPP_CLIENTES_AUTORIZADOS ?? "").split(",").some(id => id.trim() === conversacion);
+async function permisoCliente(sql: TransactionSql, aviso: Aviso) {
+  if (aviso.administrador) return "autorizado";
+  if (!cobrosGenerales(aviso.organization_id)) {
+    return (process.env.COMERCIAL_WHATSAPP_CLIENTES_AUTORIZADOS ?? "").split(",")
+      .some(id => id.trim() === aviso.conversacion_id) ? "autorizado" : "sin_evidencia";
+  }
+  const alcance = "avisos de pago por whatsapp";
+  const [preferencia] = await sql`select lower(btrim(text, ' .!'))=${"autorizo a modonext a enviarme " + alcance} as autorizado
+    from message where organization_id=${aviso.organization_id} and conversation_id=${aviso.conversacion_id}
+      and direction='in' and scope_kind='commercial' and type='text' and wa_message_id is not null
+      and created_at<=clock_timestamp()
+      and lower(btrim(text, ' .!')) in (${"autorizo a modonext a enviarme " + alcance},${"no quiero recibir " + alcance})
+    order by created_at desc,id desc limit 1`;
+  return preferencia ? preferencia.autorizado ? "autorizado" : "revocado" : "sin_evidencia";
 }
 
 export async function prepararAvisosPago() {
@@ -83,8 +96,10 @@ export async function prepararAvisosPago() {
       and revisar_at<=clock_timestamp() for update skip locked`;
     if (!aviso) return;
     const ruta = await rutaAviso(sql, aviso);
-    const plantilla = ruta && !ruta.abierta && (aviso.administrador || clienteAceptoAvisos(aviso.conversacion_id)) ? plantillaPago(aviso.tipo) : null;
-    const motivo = !ruta ? "destino_no_autorizado" : !ruta.abierta && !plantilla ? "sin_plantilla_aprobada" : null;
+    const permiso = ruta ? await permisoCliente(sql, aviso) : null;
+    const plantilla = ruta && !ruta.abierta && permiso === "autorizado" ? plantillaPago(aviso.tipo) : null;
+    const motivo = !ruta ? "destino_no_autorizado" : permiso === "revocado" ? "permiso_pago_revocado" :
+      !ruta.abierta && !plantilla ? "sin_plantilla_aprobada" : null;
     if (motivo || !ruta) {
       await sql`update comercial_aviso_pago set motivo=${motivo},revisar_at=clock_timestamp()+interval '5 minutes' where id=${aviso.id}`;
       return;
@@ -108,9 +123,11 @@ export async function rutaAvisoPago(job: { id: string; organizationId: string; t
     if (!aviso) return { bloqueo: "aviso_no_disponible" };
     const ruta = await rutaAviso(sql, aviso);
     if (!ruta || ruta.account_ref !== job.accountRef || ruta.channel_thread_ref !== job.threadRef) return { bloqueo: "destino_no_autorizado" };
+    const permiso = await permisoCliente(sql, aviso);
+    if (permiso === "revocado") return { bloqueo: "permiso_pago_revocado" };
     if (aviso.clase !== "template") return ruta.abierta ? {} : { bloqueo: "ventana_cerrada" };
     const plantilla = plantillaPago(aviso.tipo);
-    if (!plantilla || (!aviso.administrador && !clienteAceptoAvisos(aviso.conversacion_id)) ||
+    if (!plantilla || permiso !== "autorizado" ||
       plantilla.nombre !== aviso.parametros.at(-2) || plantilla.idioma !== aviso.parametros.at(-1)) return { bloqueo: "sin_plantilla_aprobada" };
     return { plantilla: { ...plantilla, parametros: aviso.parametros.slice(0, -2) } };
   });

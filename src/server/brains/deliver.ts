@@ -19,6 +19,7 @@ import { leerConfigDespacho } from "@/server/brains/config";
 import type { FilaDespacho } from "@/server/dispatch/outbox";
 import { isWindowOpen, windowExpiresAt } from "@/server/inbox/window";
 import { windowMsFor } from "@/server/channels/capabilities";
+import { cobrosGenerales } from "@/server/comercial/metodos-pago";
 
 /**
  * 021 — Entrega de un despacho al cerebro: leer la ráfaga, armar el evento y
@@ -239,6 +240,14 @@ export async function construirEvento(
     conv.id,
     fila.messageIds ?? []
   );
+  const candidataGeneral = fila.scopeKind === "commercial" && !conv.isTest &&
+    conv.channel === "whatsapp" && Boolean(conv.channelThreadRef) && cobrosGenerales(org.id) &&
+    process.env.COMERCIAL_V1_ENABLED === "true" && process.env.COMERCIAL_BOT_ENABLED === "true" &&
+    process.env.ZERNIO_WHATSAPP_ENABLED === "true" && process.env.ZERNIO_NEA_DISPATCH_ENABLED === "true";
+  const [cuenta] = candidataGeneral ? await db.select({ id: schema.zernioWhatsappCredentials.organizationId })
+    .from(schema.zernioWhatsappCredentials)
+    .where(and(eq(schema.zernioWhatsappCredentials.organizationId, org.id), eq(schema.zernioWhatsappCredentials.enabled, true)))
+    .limit(1) : [];
 
   return armarEvento({
     dispatchId: fila.id,
@@ -258,6 +267,7 @@ export async function construirEvento(
         windowMsFor(conv.channel)
       ),
       test: conv.isTest,
+      atencionComercialGeneral: Boolean(cuenta),
     },
     contact: {
       id: contact.id,

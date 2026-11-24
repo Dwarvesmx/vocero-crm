@@ -7,6 +7,21 @@ const respuesta = z.object({
   data: z.object({ messageId: z.string().min(1) }),
 });
 
+const plantillas = z.object({ templates: z.array(z.object({
+  name: z.string(), language: z.string(), status: z.string(), category: z.string(),
+  components: z.array(z.object({ type: z.string(), text: z.string().optional(), buttons: z.array(z.unknown()).optional() })).optional(),
+})) });
+
+function parametrosCompatibles(componentes: z.infer<typeof plantillas>["templates"][number]["components"], cantidad: number) {
+  if (!componentes) return false;
+  const cuerpos = componentes.filter(c => c.type === "BODY");
+  if (cuerpos.length !== 1 || componentes.some(c => c.type !== "BODY" && (
+      !["HEADER", "FOOTER", "BUTTONS"].includes(c.type) ||
+      (c.text ?? "").includes("{{") || JSON.stringify(c.buttons ?? []).includes("{{")))) return false;
+  const variables = [...(cuerpos[0]?.text ?? "").matchAll(/\{\{([^{}]*)\}\}/g)].map(v => v[1]);
+  return variables.length === cantidad && variables.every((valor, posicion) => valor === String(posicion + 1));
+}
+
 /** Una solicitud: solo el llamador puede decidir reintentar con la misma clave. */
 export async function enviarTextoWhatsAppZernio(input: {
   token: string;
@@ -23,11 +38,13 @@ export async function enviarTextoWhatsAppZernio(input: {
   let data: unknown;
   try {
     if (input.plantilla) {
-      const query = new URLSearchParams({ accountId: input.cuentaAutorizada, status: "APPROVED" });
-      const lista = z.object({ templates: z.array(z.object({ name: z.string(), language: z.string(), status: z.string(), category: z.string() })) })
+      const query = new URLSearchParams({ accountId: input.cuentaAutorizada, status: "APPROVED",
+        name: input.plantilla.nombre, language: input.plantilla.idioma });
+      const lista = plantillas
         .safeParse(await zernioFetch(`/whatsapp/templates?${query}`, { token: input.token, method: "GET", timeoutMs: 8000 }));
       if (!lista.success || !lista.data.templates.some(t => t.name === input.plantilla!.nombre && t.language === input.plantilla!.idioma &&
-          t.status === "APPROVED" && t.category === "UTILITY")) throw new MetaApiError("Plantilla no disponible", { status: 422, type: "plantilla_pago_no_disponible" });
+          t.status === "APPROVED" && t.category === "UTILITY" && parametrosCompatibles(t.components, input.plantilla!.parametros.length)))
+        throw new MetaApiError("Plantilla no disponible", { status: 422, type: "plantilla_pago_no_disponible" });
     }
     data = await zernioFetch(
       `/inbox/conversations/${encodeURIComponent(input.conversationId)}/messages`,

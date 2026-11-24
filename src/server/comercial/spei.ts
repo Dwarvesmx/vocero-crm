@@ -3,7 +3,7 @@ import type { TransactionSql } from "postgres";
 import { centavosAMxn, mxnACentavos } from "@/lib/mxn";
 import { readMediaFile } from "@/server/whatsapp/media";
 import { ComercialError, exigirAdmin, type Actor, type Comando } from "./contracts";
-import { cuentaSpei, pilotoMetodosPago } from "./metodos-pago";
+import { cobrosGenerales, cuentaSpei, identificaPedido, metodosPagoAutorizados } from "./metodos-pago";
 import { registrarIngreso } from "./ingresos";
 import { eventoPago } from "./notificaciones-pago";
 
@@ -30,7 +30,7 @@ export async function conciliarSpei(sql: TransactionSql, actor: Actor, cmd: Conc
     where p.organization_id=${org} and p.cotizacion_id=${cmd.cotizacionId} and p.version=${cmd.version} for update of p`;
   if (!cobro) throw new ComercialError("spei_no_disponible", 404);
   if (cmd.action === "spei_comprobante") {
-    if (!actor.userId && (!cmd.dispatchId || !pilotoMetodosPago(org, cmd.conversationId, cobro.pedido_id))) throw new ComercialError("sin_permiso", 403);
+    if (!actor.userId && (!cmd.dispatchId || !metodosPagoAutorizados(org, cmd.conversationId, cobro.pedido_id))) throw new ComercialError("sin_permiso", 403);
     const [adjunto] = await sql`select m.id,m.text,a.id as asset,a.mime_type from message m join media_asset a on a.id=m.media_asset_id
       and a.organization_id=m.organization_id where m.organization_id=${org} and m.conversation_id=${cmd.conversationId}
       and m.id=${cmd.mensajeId} and m.direction='in' and m.scope_kind='commercial' and m.created_at>=${cobro.created_at}
@@ -40,6 +40,9 @@ export async function conciliarSpei(sql: TransactionSql, actor: Actor, cmd: Conc
         and d.conversation_id=m.conversation_id and d.id=${cmd.dispatchId ?? null} and d.scope_kind='commercial'
         and d.status in ('en_vuelo','entregado') and d.message_ids ? m.id))`;
     if (!adjunto) throw new ComercialError("spei_comprobante_no_acreditado", 422);
+    if (!actor.userId && cobrosGenerales(org) &&
+        !await identificaPedido(sql, org, cmd.conversationId, cobro.pedido_id, adjunto.text ?? "", true))
+      throw new ComercialError("seleccionar_pedido", 422);
     const archivo = await readMediaFile(org, adjunto.asset).catch(() => null);
     if (!archivo || archivo.length > MAX_COMPROBANTE || !mimeComprobante(archivo) || mimeComprobante(archivo) !== adjunto.mime_type)
       throw new ComercialError("spei_comprobante_no_acreditado", 422);

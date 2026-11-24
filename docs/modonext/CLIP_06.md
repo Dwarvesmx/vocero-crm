@@ -1,5 +1,7 @@
 # CLIP-06 · Cobros y notificaciones de ModoNext
 
+La generalización posterior y la transición del piloto están en [CLIP-07](CLIP_07.md).
+
 ## Alcance en DEV
 
 Base de producción informada por el operador: Vocero `2.7.0-clip04.01a36dd`, Nea `2.0.2-clip04.49accb2`. El piloto CLIP-04 entregó un enlace de $1,499 MXN que abrió el checkout en WhatsApp. El operador no efectuó el pago. CLIP-06 permanece local.

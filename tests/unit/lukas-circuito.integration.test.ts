@@ -42,15 +42,20 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
   let clipId=randomUUID(), metodosEsperados=['debit','credit','cash'];
   const automatico=process.env.CLIP_AUTO_TEST==='1';
   const pruebaMetodos=process.env.CLIP_METODOS_TEST==='1';
+  const general=process.env.CLIP_GENERAL_TEST==='1';
+  let plantillaCompatible=!general;
+  let versionObjetivo=1;
   const urlPago='https://pago.clip.mx/'+clipId, appPublica='https://vocero.example.com';
   let clipPosts=0, clipGets=0, consultaFalla=false, pruebaConcurrente=false, unix=Date.now();
   let checkout: Record<string,unknown>={}, proveedorModo='normal', pagoEstado='approved';
+  const checkoutsConcurrentes=new Map<string,Record<string,unknown>>();
   const huérfano=randomUUID();
   const calls:Record<string,unknown>[]=[], sends:Record<string,unknown>[]=[], checks:Record<string,unknown>[]=[];
   const neaPath=resolve(process.env.NEA_COMERCIAL_PATH??'../nea-catalogo-consolidado');
   const revision=(cwd:string)=>execFileSync('git',['rev-parse','HEAD'],{cwd,windowsHide:true,encoding:'utf8'}).trim();
   const report:Record<string,unknown>={estado:'BLOQUEADO',fecha:new Date().toISOString(),fuentes:{vocero:revision(resolve('.')),nea:revision(neaPath)},entorno:'PostgreSQL 16 local descartable, datos sintéticos',simulaciones:['Respuestas HTTP OpenRouter','Aceptación HTTP y ACK firmado de Zernio',...(pruebaClip?['Clip Checkout, pagos y reembolsos']:[])],calls,sends,checks};
   let cookie='',org='',conv='',quote='',phase='informacion',modelStep=0,child:ReturnType<typeof spawn>|undefined,childLog='';
+  let resetInvocado=false;
   const routes:Record<string,Record<string,unknown>>={
     '/api/comercial':comercial,'/api/bot/comercial':botComercial,'/api/bot/context':context,
     '/api/bot/profile':profile,'/api/bot/messages':messages,'/api/bot/typing':typing,
@@ -68,13 +73,17 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
         const body=JSON.parse(String(init.body));
         expect(body).toMatchObject({currency:'MXN',metadata:{external_reference:expect.any(String)},
           custom_payment_options:{payment_method_types:metodosEsperados}});
-        const id=proveedorModo==='incierto'?huérfano:clipId;
-        checkout={...body,payment_request_id:id,payment_request_url:'https://pago.clip.mx/'+id,status:'CHECKOUT_CREATED',
+        const id=proveedorModo==='incierto'?huérfano:proveedorModo==='concurrente'?randomUUID():clipId;
+        const creado={...body,payment_request_id:id,payment_request_url:'https://pago.clip.mx/'+id,status:'CHECKOUT_CREATED',
           modified_at:new Date(unix).toISOString(),expires_at:new Date(unix+86400000).toISOString()};
         if(proveedorModo==='rechazo') return Response.json({error:'rechazo sintético'},{status:400});
+        if(proveedorModo==='concurrente') checkoutsConcurrentes.set(id,creado);
+        else checkout=creado;
         if(proveedorModo==='incierto') throw Error('Clip creó el enlace y se perdió la respuesta');
-        return Response.json(checkout);
+        return Response.json(creado);
       }
+      const concurrente=checkoutsConcurrentes.get(url.pathname.split('/').at(-1) ?? '');
+      if(concurrente && init?.method!=='POST') return Response.json(concurrente);
       if(url.pathname==='/v2/checkout/'+checkout.payment_request_id){
         clipGets++;
         return consultaFalla ? Response.json({error:'sintético'},{status:503}) : Response.json(checkout);
@@ -98,6 +107,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
   function modelReply(body:{messages:{role:string;content:string}[]}) {
     const tool=(name:string,args:Record<string,unknown>)=>({role:'assistant',content:null,tool_calls:[{id:`${phase}-${modelStep}`,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
     modelStep++;
+    if(phase==='reset_cliente') return {role:'assistant',content:'Puedo ayudarte con tus servicios. ¿Qué te gustaría consultar?'};
     if(phase==='cotizacion'){
       if(modelStep===1)return tool('comercial_preparar',{conceptos:[{productoId:'citas',cantidad:1}],especial:'Lavandería: servicios, precios y solicitudes de cita dentro del paquete base'});
       const prepared=body.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content)).find(m=>m.data?.cotizacionId);
@@ -106,14 +116,18 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       if(modelStep===3)return tool('comercial_solicitar_aprobacion',{cotizacionId:quote,version:1,avisar:true});
     }
     if(phase==='contratacion'){
-      if(modelStep===1)return tool('comercial_aceptar',{cotizacionId:quote,version:1});
-      if(modelStep===2)return tool('comercial_contratar',{cotizacionId:quote,version:1});
+      if(modelStep===1)return tool('comercial_aceptar',{cotizacionId:quote,version:versionObjetivo});
+      if(modelStep===2)return tool('comercial_contratar',{cotizacionId:quote,version:versionObjetivo});
     }
     if(phase==='clip' && modelStep<=2) return tool('comercial_enlace_cobro',{cotizacionId:quote});
     if(phase==='clip_estado' && modelStep===1) return tool('comercial_consultar_cobro',{cotizacionId:quote});
     if(phase==='clip') return {role:'assistant',content:'Sigues con el pedido que ya contrataste. Consulta el enlace de Clip en esta conversación para continuar con ese mismo pedido. El pago todavía está pendiente de confirmación en Vocero.'};
     if(phase==='clip_estado') return {role:'assistant',content:'El pago de tu pedido está confirmado por Clip. Tu contratación sigue vinculada a la misma cotización que aceptaste. Si necesitas revisar el alcance del servicio, sigo a tu disposición.'};
     if(phase==='metodos') return {role:'assistant',content:`Para asegurar que el pago corresponda al pedido correcto, revisemos a qué contratación corresponde. Mensaje recibido: ${body.messages.findLast(m=>m.role==='user')?.content}.`};
+    if(general && phase==='contratacion' && body.messages.some(m=>m.role==='tool' && JSON.parse(m.content).error==='intencion_aceptacion_no_acreditada')){
+      const mensaje=body.messages.findLast(m=>m.role==='user')?.content ?? '';
+      return {role:'assistant',content:mensaje.includes('versión 2')?'¿Qué proyecto quieres contratar? Así reviso su versión vigente.':'¿Te refieres a la página web o al catálogo digital?'};
+    }
     if(phase==='contratacion' && automatico) {
       const contrato=body.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content)).find(m=>m.data?.pedido);
       expect(contrato?.data?.clip?.ok).toBe(true);
@@ -137,11 +151,12 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
           res.writeHead(200,{'content-type':'application/pdf'});res.end('%PDF-1.4\nDocumento sintético aislado.');return;
         }
         if(path==='/provider/whatsapp/templates'){
-          res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({templates:[{name:'pago_dev',language:'es_MX',status:'APPROVED',category:'UTILITY'}]}));return;
+          const text=plantillaCompatible?'Confirmamos tu pago por {{1}}.':'Confirmamos {{1}} por {{2}}.';
+          res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({templates:[{name:'pago_dev',language:'es_MX',status:'APPROVED',category:'UTILITY',components:[{type:'BODY',text}]}]}));return;
         }
         if(req.method==='POST'){
           const requestKey=headers.get('idempotency-key');expect(requestKey).toBeTruthy();
-          expect(path).toMatch(/^\/provider\/inbox\/conversations\/hilo-(?:circuito|admin)\/messages$/);
+          expect(path).toMatch(/^\/provider\/inbox\/conversations\/hilo-(?:circuito|admin|general-[34])\/messages$/);
           const payload=JSON.parse(raw);expect(payload.accountId).toBe('cuenta-circuito');expect(payload.message ?? payload.templateName).toBeTruthy();
           let send=sends.find(s=>s.requestKey===requestKey);
           if(!send){send={requestKey,id:`wamid-salida-${sends.length+1}`,attempts:0,path,plantilla:payload.templateName};sends.push(send);}
@@ -157,6 +172,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       const request=new Request(origin+req.url,{method:req.method,headers,...(raw?{body:raw}:{})});
       const response=await framework.context!.run(headers,async()=>{
         if(path.startsWith('/api/auth/'))return getAuth().handler(request);
+        if(path==='/api/bot/reset'){resetInvocado=true;return Response.json({ok:true});}
         const handler=routes[path]?.[req.method??'GET'] as ((r:Request)=>Promise<Response>)|undefined;
         if(!handler)throw Error('Ruta sin puente: '+path);
         if(pruebaClip && !pruebaConcurrente && path==='/api/bot/comercial' && req.method==='POST' &&
@@ -181,7 +197,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
   });
   await new Promise<void>(r=>server.listen(55548,'127.0.0.1',r));
   async function request(path:string,body?:unknown,admin=false){
-    const r=await fetch(origin+path,{method:body?'POST':'GET',headers:{'content-type':'application/json',...(admin?{cookie,origin}:{'x-api-key':key})},...(body?{body:JSON.stringify(body)}:{})});
+    const r=await fetch(origin+path,{method:body?'POST':'GET',headers:{'content-type':'application/json',...(admin?{cookie,origin:general?new URL(process.env.APP_BASE_URL!).origin:origin}:{'x-api-key':key})},...(body?{body:JSON.stringify(body)}:{})});
     const text=await r.text();expect(r.status,text).toBe(200);return JSON.parse(text);
   }
   async function admin(body:Record<string,unknown>){return request('/api/comercial',{requestKey:randomUUID(),...body},true);}
@@ -196,6 +212,11 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
   }
   async function turn(payload:ReturnType<typeof envelope>){
     modelStep=0;await inbound(payload);detenerWorker();
+    if (!conv) {
+      const [creada]=await sql`select id from conversation where organization_id=${org} and channel_thread_ref=${payload.conversation.id}`;
+      expect(creada?.id).toBeTruthy();
+      conv=creada!.id;
+    }
     await sql`update dispatch set not_before=clock_timestamp()-interval '1 second' where status='pendiente'`;
     perderAckDespacho=phase==='cotizacion';
     await tanda();
@@ -229,6 +250,34 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     }
     checks.push({transicion:phase,respuesta:replies[0]!.text,estado:replies[0]!.status});
   }
+  function activarClip() {
+    process.env.CLIP_CHECKOUT_ENABLED='true';process.env.CLIP_CHECKOUT_ORG_ID=org;
+    process.env.CLIP_CHECKOUT_API_KEY='local-api';process.env.CLIP_CHECKOUT_SECRET_KEY='local-secret';
+    process.env.CLIP_CHECKOUT_METODOS_VERIFICADOS='debit,credit,cash';
+    process.env.APP_BASE_URL=appPublica;
+  }
+  function activarMetodos() {
+    process.env.COMERCIAL_METODOS_PAGO_ENABLED='true';
+    process.env.CLIP_CHECKOUT_METODOS_VERIFICADOS='debit,cash';
+    metodosEsperados=['debit','cash'];
+    process.env.COMERCIAL_SPEI_BBVA_ENABLED='true';
+    process.env.COMERCIAL_SPEI_BBVA_BENEFICIARIO='Beneficiario sintético DEV';
+    process.env.COMERCIAL_SPEI_BBVA_CLABE='012000000000000001';
+    process.env.COMERCIAL_SPEI_BBVA_INSTRUCCIONES='Solo prueba local.';
+  }
+  async function prepararAdministracion() {
+    const [owner]=await sql`select user_id from member where organization_id=${org} and role='owner'`;
+    await sql`insert into contact(id,organization_id,wa_identity,phone,name) values
+      ('admin-circuito',${org},'525500000002','525500000002','Administración DEV'),
+      ('no-autorizado',${org},'525500000003','525500000003','Sin permiso')`;
+    await sql`insert into conversation(id,organization_id,contact_id,channel_thread_ref,last_inbound_at) values
+      ('conv-admin',${org},'admin-circuito','hilo-admin',clock_timestamp()),
+      ('conv-no-autorizada',${org},'no-autorizado','hilo-restringido',clock_timestamp())`;
+    process.env.COMERCIAL_ADMIN_WHATSAPP_DESTINATARIOS=JSON.stringify([
+      {usuario:owner!.user_id,conversacion:'conv-admin',telefono:'525500000002'},
+      {usuario:'sin-permisos',conversacion:'conv-no-autorizada',telefono:'525500000003'},
+    ]);
+  }
   try{
     // El runner ya verificó la sentinela; solo se retira esa fila sintética.
     await sql`delete from organization where id='sentinela'`;
@@ -247,6 +296,15 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       previous.push(await admin({action:'preparar',conversationId:conv,mensajeOrigenId:id,propuesta:{conceptos:[{productoId:product,cantidad:1}]}}));
     }
     const previousIds=previous.map(p=>p.cotizacionId);report.proyectosAnteriores=previousIds;
+    if (general) {
+      activarClip();
+      activarMetodos();
+      await prepararAdministracion();
+      process.env.COMERCIAL_COBROS_ALCANCE='organizacion';
+      process.env.COMERCIAL_WHATSAPP_PLANTILLA_PAGO='pago_dev';
+      process.env.COMERCIAL_WHATSAPP_PLANTILLA_IDIOMA='es_MX';
+    }
+    const entornoInicial={...process.env};
     child=spawn(process.env.CIRCUITO_PYTHON!,['tests/lukas_circuito_server.py'],{cwd:neaPath,env:{...process.env,PYTHONPATH:neaPath},windowsHide:true,stdio:['ignore','pipe','pipe']});
     child.stderr!.on('data',c=>{childLog+=c;});child.stdout!.on('data',c=>{childLog+=c;});
     let ready=false;for(let i=0;i<300;i++){try{if((await fetch('http://127.0.0.1:55549/fixture/ready')).ok){ready=true;break;}}catch{}if(child.exitCode!==null)break;await new Promise(r=>setTimeout(r,100));}expect(ready,childLog).toBe(true);
@@ -275,7 +333,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     const prepare=calls.find(c=>c.action==='preparar'&&c.status===200)!;
     expect((await request('/api/bot/comercial',prepare.command)).cotizacionId).toBe(quote);
     const ref={conversationId:conv,cotizacionId:quote,version:1};
-    expect((await fetch(origin+'/api/comercial',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({action:'decidir',requestKey:'anonymous',...ref,decision:'aprobar',motivo:'Sin sesión'})})).status).toBe(401);
+    expect((await fetch(origin+'/api/comercial',{method:'POST',headers:{origin:general?appPublica:origin,'content-type':'application/json'},body:JSON.stringify({action:'decidir',requestKey:'anonymous',...ref,decision:'aprobar',motivo:'Sin sesión'})})).status).toBe(401);
     await admin({action:'decidir',...ref,decision:'aprobar',motivo:'Alcance sintético incluido en paquete cotejado'});
     await prepararAvisosComerciales();await prepararAvisosComerciales();
     const approval=await sql`select action,data from comercial_evento where cotizacion_id=${quote} and action in ('decidir','aviso_aprobacion')`;
@@ -291,28 +349,14 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     const sentCount=sends.length;await barrerEnviosWhatsAppZernio();expect(sends).toHaveLength(sentCount);
     checks.push({transicion:'aprobacion_outbox_ack',approval,jobs,estadoFinal:delivered!.status});
     const baseOriginal=process.env.APP_BASE_URL;
-    function activarClip() {
-      process.env.CLIP_CHECKOUT_ENABLED='true';process.env.CLIP_CHECKOUT_ORG_ID=org;
-      process.env.CLIP_CHECKOUT_API_KEY='local-api';process.env.CLIP_CHECKOUT_SECRET_KEY='local-secret';
-      process.env.CLIP_CHECKOUT_METODOS_VERIFICADOS='debit,credit,cash';
-      process.env.APP_BASE_URL=appPublica;
-    }
     const previsto=idPedidoPilotoClip(org,conv,quote,1);
-    if(automatico||pruebaMetodos){
+    if(!general&&(automatico||pruebaMetodos)){
       expect(idPedidoPilotoClip(org,conv,quote,2)).not.toBe(previsto);
       activarClip();
       process.env.CLIP_CHECKOUT_PILOT_CONVERSATION_ID=conv;
       process.env.CLIP_CHECKOUT_PILOT_ORDER_ID=previsto;
     }
-    if (pruebaMetodos) {
-      process.env.COMERCIAL_METODOS_PAGO_ENABLED='true';
-      process.env.CLIP_CHECKOUT_METODOS_VERIFICADOS='debit,cash';
-      metodosEsperados=['debit','cash'];
-      process.env.COMERCIAL_SPEI_BBVA_ENABLED='true';
-      process.env.COMERCIAL_SPEI_BBVA_BENEFICIARIO='Beneficiario sintético DEV';
-      process.env.COMERCIAL_SPEI_BBVA_CLABE='012000000000000001';
-      process.env.COMERCIAL_SPEI_BBVA_INSTRUCCIONES='Solo prueba local.';
-    }
+    if (pruebaMetodos && !general) activarMetodos();
     phase='contratacion';await turn(envelope('aceptar','Sí, acepto explícitamente la propuesta aprobada de mi lavandería y quiero contratarla.'));
     state=await request('/api/comercial?conversationId='+conv,undefined,true);
     expect(state.pedidos,JSON.stringify(calls.filter(call=>call.action==='aceptar'||call.action==='contratar'))).toHaveLength(1);
@@ -332,15 +376,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       expect((await Promise.all([enviar(contrato),enviar(contrato)])).map(r=>r.status)).toEqual([200,200]);
       expect(clipPosts).toBe(1);
       expect(await sql`select id from zernio_whatsapp_outbox where request_key like 'comercial-opciones:%'`).toHaveLength(1);
-      const [owner]=await sql`select user_id from member where organization_id=${org} and role='owner'`;
-      await sql`insert into contact(id,organization_id,wa_identity,phone,name) values('admin-circuito',${org},'525500000002','525500000002','Administración DEV')`;
-      await sql`insert into conversation(id,organization_id,contact_id,channel_thread_ref,last_inbound_at) values('conv-admin',${org},'admin-circuito','hilo-admin',clock_timestamp())`;
-      process.env.COMERCIAL_ADMIN_WHATSAPP_DESTINATARIOS=JSON.stringify([
-        {usuario:owner!.user_id,conversacion:'conv-admin',telefono:'525500000002'},
-        {usuario:'sin-permisos',conversacion:'conv-no-autorizada',telefono:'525500000003'},
-      ]);
-      await sql`insert into contact(id,organization_id,wa_identity,phone,name) values('no-autorizado',${org},'525500000003','525500000003','Sin permiso')`;
-      await sql`insert into conversation(id,organization_id,contact_id,channel_thread_ref,last_inbound_at) values('conv-no-autorizada',${org},'no-autorizado','hilo-restringido',clock_timestamp())`;
+      if (!general) await prepararAdministracion();
       const aviso=(resource_status:string)=>({id:randomUUID(),api_version:'1.0',payment_request_id:clipId,
         resource:'CHECKOUT',resource_status,attempts:1,sent_date:new Date().toISOString()});
       const hook=new URL(String(checkout.webhook_url));
@@ -388,8 +424,22 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       expect(concurrentes.filter(r=>r.data.duplicado)).toHaveLength(1);
       await barrerEnviosWhatsAppZernio();
       expect((await sql`select job_id,motivo from comercial_aviso_pago where tipo='liquidado'`)[0]).toEqual({job_id:null,motivo:'sin_plantilla_aprobada'});
-      process.env.COMERCIAL_WHATSAPP_PLANTILLA_PAGO='pago_dev';process.env.COMERCIAL_WHATSAPP_PLANTILLA_IDIOMA='es_MX';
-      process.env.COMERCIAL_WHATSAPP_CLIENTES_AUTORIZADOS=conv;
+      if (general) {
+        const permiso='Autorizo a ModoNext a enviarme avisos de pago por WhatsApp';
+        await inbound(envelope('consentimiento-avisos-pago',permiso));
+        await sql`update dispatch set status='entregado' where status='pendiente' and conversation_id=${conv}`;
+        await sql`update conversation set last_inbound_at=clock_timestamp()-interval '25 hours' where id=${conv}`;
+        await sql`update comercial_aviso_pago set revisar_at=clock_timestamp() where tipo='liquidado'`;
+        await barrerEnviosWhatsAppZernio();
+        expect(sends.filter(s=>s.plantilla==='pago_dev')).toHaveLength(0);
+        expect((await sql`select motivo from comercial_aviso_pago where tipo='liquidado'`)[0]?.motivo).toBe('sin_plantilla_aprobada');
+        plantillaCompatible=true;
+        await sql`update zernio_whatsapp_outbox set not_before=clock_timestamp()-interval '1 second'
+          where id in (select job_id from comercial_aviso_pago where tipo='liquidado')`;
+      } else {
+        process.env.COMERCIAL_WHATSAPP_PLANTILLA_PAGO='pago_dev';process.env.COMERCIAL_WHATSAPP_PLANTILLA_IDIOMA='es_MX';
+        process.env.COMERCIAL_WHATSAPP_CLIENTES_AUTORIZADOS=conv;
+      }
       await sql`update comercial_aviso_pago set revisar_at=clock_timestamp() where tipo='liquidado'`;
       await barrerEnviosWhatsAppZernio();
       expect(sends.filter(s=>s.plantilla==='pago_dev')).toHaveLength(1);
@@ -405,6 +455,192 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       expect(detalle.eventos.filter((e:{action:string})=>e.action==='pago_liquidado')).toHaveLength(1);
       expect(detalle.eventos.filter((e:{action:string})=>e.action==='pago_excedente')).toHaveLength(1);
       const origenCotizacion=quote;
+      if (general) {
+        expect(process.env.CLIP_CHECKOUT_PILOT_ORDER_ID).toBeUndefined();
+        expect(process.env.CLIP_CHECKOUT_PILOT_CONVERSATION_ID).toBeUndefined();
+        expect(process.env.ALLOWED_WA_IDS).toBe('525500000001');
+        const refClienteOriginal=state.pedidos[0].spei.referencia;
+        async function prepararProyecto(especial:string, version:number) {
+          const id=randomUUID();
+          await sql`insert into comercial_cotizacion(id,organization_id,conversation_id,contact_id,version,estado,aprobada_version)
+            select ${id},organization_id,id,contact_id,${version},'aprobada',${version} from conversation where id=${conv}`;
+          await sql`insert into comercial_version(id,organization_id,cotizacion_id,version,snapshot)
+            select ${randomUUID()},organization_id,${id},${version},snapshot || jsonb_build_object('especial',${especial}::text)
+            from comercial_version where cotizacion_id=${origenCotizacion}`;
+          return id;
+        }
+        function otroCliente(i:3|4,id:string,texto:string) {
+          const base=envelope(id,texto);
+          const hilo='hilo-general-'+i;
+          return {...base,conversation:{id:hilo},message:{...base.message,conversationId:hilo,sender:{phoneNumber:'+52550000000'+(i+5)}}};
+        }
+        async function primeraEntrada(i:3|4, fase='informacion') {
+          const telefono='52550000000'+(i+5);
+          expect(await sql`select id from contact where organization_id=${org} and wa_identity=${telefono}`).toHaveLength(0);
+          phase=fase;
+          conv='';
+          const texto=fase==='cotizacion'
+            ? 'Quiero una cotización para mi lavandería con servicios, precios y solicitudes de cita. Te autorizo expresamente a avisarme por este WhatsApp cuando esta nueva cotización sea aprobada. ¿Cuánto cuesta y cómo contrato?'
+            : 'Quiero información para una lavandería. No quiero cotización.';
+          await turn(otroCliente(i,'general-primer-mensaje-'+i,texto));
+          const [entregado]=await sql`select payload from nea_circuito.dispatch_inbox
+            where payload->'conversation'->>'id'=${conv} order by created_at desc limit 1`;
+          expect(entregado?.payload).toMatchObject({organization:{id:org},conversation:{id:conv,channel:'whatsapp',atencionComercialGeneral:true}});
+          return entregado!.payload;
+        }
+        const autorizado=await primeraEntrada(3);
+        async function comprobarDespachoRestringido(cambio:Record<string,unknown>, conversacion:Record<string,unknown>={}) {
+          const body=JSON.stringify({...autorizado,...cambio,dispatchId:'restriccion-'+randomUUID(),
+            conversation:{...autorizado.conversation,...conversacion},
+            messages:[{id:'restringido-'+randomUUID(),type:'text',text:'Quiero un enlace de cobro.'}]});
+          const total=calls.length;
+          const response=await fetch('http://127.0.0.1:55549/vocero/dispatch',{method:'POST',body,
+            headers:{'x-vocero-signature':createHmac('sha256',key).update(body).digest('hex')}});
+          expect(response.status).toBe(200);
+          expect((await (await fetch('http://127.0.0.1:55549/fixture/drain',{method:'POST'})).json()).processed).toBe(true);
+          expect(calls.length).toBe(total);
+        }
+        await comprobarDespachoRestringido({organization:{id:'otra-organizacion',slug:'otra'}});
+        await comprobarDespachoRestringido({},{channel:'instagram'});
+        await comprobarDespachoRestringido({},{atencionComercialGeneral:undefined});
+        quote=await prepararProyecto('página web',3);versionObjetivo=3;
+        const alterna=await prepararProyecto('catálogo digital',1);
+        phase='contratacion';
+        await turn(otroCliente(3,'general-ambigua','Acepto la propuesta de $2,490.'));
+        expect(calls.filter(c=>c.action==='aceptar').at(-1)?.code).toBe('intencion_aceptacion_no_acreditada');
+        await turn(otroCliente(3,'general-version-anterior','Sí, acepto la versión 2.'));
+        expect(calls.filter(c=>c.action==='aceptar').at(-1)?.code).toBe('intencion_aceptacion_no_acreditada');
+        clipId=randomUUID();
+        await turn(otroCliente(3,'general-version','Sí, acepto la versión 3.'));
+        expect(checks.at(-1)?.respuesta).toMatch(/Pago con Clip[\s\S]*Transferencia a BBVA/);
+        const web=quote;
+        const clienteDos=conv;
+        const pedidoWeb=idPedidoPilotoClip(org,conv,web,3);
+        const [speiWeb]=await sql`select referencia from comercial_cobro_spei where pedido_id=${pedidoWeb}`;
+        expect(speiWeb?.referencia).toBeTruthy();
+        expect((await enviar({action:'clip_estado',conversationId:'conv-circuito',cotizacionId:web})).status).toBe(404);
+
+        quote=alterna;versionObjetivo=1;clipId=randomUUID();
+        await turn(otroCliente(3,'general-proyecto','Quiero contratar el catálogo digital de $2,490.'));
+        const pedidoCatalogo=idPedidoPilotoClip(org,conv,quote,1);
+        const [speiCatalogo]=await sql`select referencia from comercial_cobro_spei where pedido_id=${pedidoCatalogo}`;
+        expect(speiCatalogo?.referencia).toBeTruthy();
+        phase='clip';
+        await turn(otroCliente(3,'general-enlace-ambiguo','¿Puedes compartirme el enlace de pago?'));
+        expect(calls.filter(c=>c.action==='clip_enlace').at(-1)?.code).toBe('seleccionar_pedido');
+        await turn(otroCliente(3,'general-enlace-proyecto','¿Puedes compartirme el enlace de pago del catálogo digital?'));
+        expect(calls.filter(c=>c.action==='clip_enlace').at(-1)?.status).toBe(200);
+        phase='metodos';
+        const comprobanteWeb=otroCliente(3,'general-recibo-web','Comprobante para '+speiWeb!.referencia);
+        await turn({...comprobanteWeb,message:{...comprobanteWeb.message,attachments:[{type:'document',payload:{id:'recibo-dev'}}]}} as ReturnType<typeof envelope>);
+        expect(checks.at(-1)?.respuesta).toMatch(/comprobante.*revisión/);
+        expect(await sql`select id from comercial_comprobante where pedido_id=${pedidoWeb}`).toHaveLength(1);
+        expect(await sql`select id from comercial_comprobante where pedido_id=${pedidoCatalogo}`).toHaveLength(0);
+
+        await primeraEntrada(4,'cotizacion');
+        const [propuestaNueva]=await sql`select id from comercial_cotizacion where organization_id=${org} and conversation_id=${conv}`;
+        expect(propuestaNueva?.id).toBeTruthy();
+        quote=propuestaNueva!.id;
+        const cuarto=conv;
+        const [avisoNuevo]=await sql`select id from comercial_evento where organization_id=${org} and cotizacion_id=${quote} and action='solicitar_aprobacion'`;
+        expect(avisoNuevo?.id).toBeTruthy();
+        await admin({action:'decidir',conversationId:cuarto,cotizacionId:quote,version:1,decision:'aprobar',motivo:'Proyecto general aprobado en DEV'});
+        await prepararAvisosComerciales();
+        await barrerEnviosWhatsAppZernio();
+        const [avisoEnviado]=await sql`select status from message where conversation_id=${cuarto} and id in
+          (select message_id from zernio_whatsapp_outbox where request_key like 'comercial-aviso:%')`;
+        expect(avisoEnviado?.status).toBe('sent');
+        phase='reset_cliente';
+        await turn(otroCliente(4,'cliente-sin-reset','/reset'));
+        expect(resetInvocado).toBe(false);
+        clipId=randomUUID();phase='contratacion';
+        await turn(otroCliente(4,'general-folio','Acepto la propuesta con folio '+quote.slice(0,8)+'.'));
+        expect(checks.at(-1)?.respuesta).toMatch(/Pago con Clip[\s\S]*Transferencia a BBVA/);
+        const clienteTres=conv;
+        const pedidoTercero=idPedidoPilotoClip(org,conv,quote,1);
+        const [speiTercero]=await sql`select referencia from comercial_cobro_spei where pedido_id=${pedidoTercero}`;
+        expect(new Set([refClienteOriginal,speiWeb!.referencia,speiCatalogo!.referencia,speiTercero!.referencia]).size).toBe(4);
+        phase='metodos';
+        const comprobanteTercero=otroCliente(4,'general-recibo-tercero','Comprobante para '+speiTercero!.referencia);
+        await turn({...comprobanteTercero,message:{...comprobanteTercero.message,attachments:[{type:'document',payload:{id:'recibo-dev'}}]}} as ReturnType<typeof envelope>);
+        expect(await sql`select id from comercial_comprobante where pedido_id=${pedidoTercero}`).toHaveLength(1);
+        const [conteo]=await sql`select count(distinct q.conversation_id)::int as clientes, count(*)::int as pedidos,
+          count(distinct c.importe)::int as importes
+          from comercial_cobro_clip c join comercial_pedido p on p.id=c.pedido_id
+          join comercial_cotizacion q on q.id=p.cotizacion_id where c.organization_id=${org}
+          and q.conversation_id in ('conv-circuito',${clienteDos},${clienteTres})`;
+        expect(conteo).toEqual({clientes:3,pedidos:4,importes:1});
+        expect(clipPosts).toBe(4);
+
+        const nuevas=[];
+        for (const [i,conversationId] of [[3,clienteDos],[4,clienteTres]] as const) {
+          conv=conversationId;
+          const cotizacionId=await prepararProyecto('servicio adicional '+i,1);
+          const entrada=otroCliente(i,'general-concurrente-'+i,'Acepto la propuesta con folio '+cotizacionId.slice(0,8)+'.');
+          await inbound(entrada);
+          const [origen]=await sql`select m.id as mensaje,d.id as despacho from message m join dispatch d
+            on d.organization_id=m.organization_id and d.conversation_id=m.conversation_id and d.message_ids ? m.id
+            where m.organization_id=${org} and m.wa_message_id=${entrada.message.platformMessageId}`;
+          expect(origen?.despacho).toBeTruthy();
+          await sql`update dispatch set status='entregado' where id=${origen!.despacho}`;
+          nuevas.push({conversationId,cotizacionId,version:1,mensajeId:origen!.mensaje,dispatchId:origen!.despacho});
+        }
+        proveedorModo='concurrente';
+        await Promise.all(nuevas.map(async ref=>{
+          expect((await enviar({action:'aceptar',...ref})).status).toBe(200);
+          expect((await enviar({action:'contratar',conversationId:ref.conversationId,cotizacionId:ref.cotizacionId,version:1})).status).toBe(200);
+          const {version:_,...cobro}=ref;
+          expect((await enviar({action:'clip_enlace_automatico',...cobro})).data.opcionesEnviadas).toEqual(['clip','spei']);
+        }));
+        expect(checkoutsConcurrentes.size).toBe(2);
+        expect(clipPosts).toBe(6);
+        conv=clienteTres;
+        const cotizacionHistorica=await prepararProyecto('servicio histórico',1);
+        const pedidoHistorico=randomUUID(), intentoHistorico=randomUUID(), clipHistorico=randomUUID();
+        const urlHistorica='https://pago.clip.mx/'+clipHistorico;
+        const mensajeHistorico='aceptacion-historica-'+randomUUID();
+        await sql`insert into message(id,organization_id,conversation_id,direction,text)
+          values(${mensajeHistorico},${org},${conv},'in','Acepto la propuesta de servicio histórico')`;
+        await sql`update comercial_cotizacion set estado='aceptada',accepted_message_id=${mensajeHistorico} where id=${cotizacionHistorica}`;
+        await sql`insert into comercial_pedido(id,organization_id,cotizacion_id,version)
+          values(${pedidoHistorico},${org},${cotizacionHistorica},1)`;
+        checkout={...checkout,metadata:{external_reference:pedidoHistorico},payment_request_id:clipHistorico,
+          payment_request_url:urlHistorica,status:'CHECKOUT_COMPLETED',receipt_no:'clip04-historico',payment_type:'CARD',
+          transaction_id:null,modified_at:new Date(++unix).toISOString()};
+        await sql`insert into comercial_cobro_clip(organization_id,pedido_id,intento_id,importe,estado,clip_id,url)
+          values(${org},${pedidoHistorico},${intentoHistorico},${q.snapshot.unico},'generado',${clipHistorico},${urlHistorica})`;
+        const notificarHistorico=()=>fetch(origin+hook.pathname+'?intento='+intentoHistorico,{method:'POST',
+          headers:{'content-type':'application/json'},body:JSON.stringify({...aviso('COMPLETED'),payment_request_id:clipHistorico})});
+        expect((await notificarHistorico()).status).toBe(200);
+        expect((await notificarHistorico()).status).toBe(200);
+        expect((await sql`select estado from comercial_pedido where id=${pedidoHistorico}`)[0]?.estado).toBe('pagado');
+        expect(clipPosts).toBe(6);
+
+        quote=await prepararProyecto('servicio con checkout incierto',1);
+        proveedorModo='incierto';phase='contratacion';
+        await turn(otroCliente(4,'general-clip-incierto','Acepto la propuesta con folio '+quote.slice(0,8)+'.'));
+        expect(checks.at(-1)?.respuesta).toMatch(/Transferencia a BBVA/);
+        expect(checks.at(-1)?.respuesta).not.toMatch(/Pago con Clip/);
+        const incierto=idPedidoPilotoClip(org,conv,quote,1);
+        expect((await sql`select estado from comercial_cobro_clip where pedido_id=${incierto}`)[0]?.estado).toBe('incierto');
+        const comandoIncierto=calls.filter(c=>c.action==='clip_enlace_automatico'&&c.status===200).at(-1)!.command as Record<string,unknown>;
+        expect((await enviar(comandoIncierto)).status).toBe(200);
+        expect(clipPosts).toBe(7);
+
+        await sql`update conversation set is_test=true where id=${clienteTres}`;
+        expect((await enviar({action:'clip_enlace',conversationId:clienteTres,cotizacionId:quote,mensajeId:'no',dispatchId:'no'})).status).toBe(404);
+        await sql`update conversation set is_test=false where id=${clienteTres}`;
+        await sql`insert into organization(id,name) values('otra-organizacion','Organización no autorizada')`;
+        await sql`insert into contact(id,organization_id,wa_identity,name) values('extranjero','otra-organizacion','525500000010','Otro espacio DEV')`;
+        await sql`insert into conversation(id,organization_id,contact_id) values('conv-extranjera','otra-organizacion','extranjero')`;
+        expect((await enviar({action:'clip_enlace',conversationId:'conv-extranjera',cotizacionId:quote,mensajeId:'no',dispatchId:'no'})).status).toBe(404);
+        expect({...process.env}).toEqual(entornoInicial);
+        expect(clipPosts).toBe(7);
+        report.general={clientes:3,nuevosSinAltaPrevia:2,ofertasCompletas:6,clipPosts,cobrosConcurrentes:2,importeCompartido:true,
+          entornoFijo:true,listaActivaSinClientesNuevos:true,resetBloqueado:true,checkoutInciertoSinRecreacion:true,conciliacionHistorica:true};
+        report.estado='LISTO';
+        return;
+      }
       async function contratarAdicional(caso:string) {
         quote=randomUUID();
         await sql`insert into comercial_cotizacion(id,organization_id,conversation_id,contact_id,version,estado,aprobada_version)

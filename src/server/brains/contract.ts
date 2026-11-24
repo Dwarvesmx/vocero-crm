@@ -68,6 +68,7 @@ export type EventoDespacho = {
      * tratarla como un cliente (lista de permitidos, seguimiento).
      */
     test?: true;
+    atencionComercialGeneral?: true;
   };
   contact: {
     id: string;
@@ -113,6 +114,7 @@ export function armarEvento(datos: {
     windowExpiresAt: Date | null;
     /** 033 */
     test?: boolean;
+    atencionComercialGeneral?: boolean;
   };
   contact: { id: string; displayName: string; identity: string };
   messages: MensajeParaEvento[];
@@ -133,6 +135,7 @@ export function armarEvento(datos: {
       windowExpiresAt: datos.conversation.windowExpiresAt?.toISOString() ?? null,
       // 033 — Solo cuando aplica, al final: el cuerpo gemelo no cambia.
       ...(datos.conversation.test ? { test: true as const } : {}),
+      ...(datos.conversation.atencionComercialGeneral && !datos.conversation.test ? { atencionComercialGeneral: true as const } : {}),
     },
     contact: {
       id: datos.contact.id,

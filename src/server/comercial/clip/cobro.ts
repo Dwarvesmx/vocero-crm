@@ -5,7 +5,7 @@ import type { Actor, Comando } from "../contracts";
 import { ComercialError } from "../contracts";
 import { idPedidoPilotoClip } from "./pedido-piloto";
 import { clienteClip, configClip, organizacionClip, pilotoClip, urlClip, webhookClip, type AvisoClip, type ConsultaClip } from "./cliente";
-import { cuentaSpei, importeDefinitivo, organizacionMetodosPago, pilotoMetodosPago } from "../metodos-pago";
+import { alcanceCobro, cobrosGenerales, cuentaSpei, identificaPedido, importeDefinitivo, organizacionMetodosPago, metodosPagoAutorizados } from "../metodos-pago";
 import { instruccionesSpei } from "../spei";
 import { centavosAMxn } from "@/lib/mxn";
 import { registrarIngreso } from "../ingresos";
@@ -49,7 +49,7 @@ function buscar(config: Config, intento: string | null, clipId: string | null) {
 type Oferta = { pedido: string; importe: number; cuenta: string; hilo: string; dispatch: string };
 type Reserva = { cobro: Cobro | null; nuevo: boolean; manual: string; oferta?: Oferta; speiJob?: string };
 
-async function reservar(config: { org: string; clip: boolean }, cmd: ClipComando, pedidoPiloto: string | null): Promise<Reserva> {
+async function reservar(config: { org: string; clip: boolean }, cmd: ClipComando, bot: boolean): Promise<Reserva> {
   return getSql().begin(async sql => {
     const [pedido] = await sql`select p.*, v.snapshot, q.accepted_message_id from comercial_pedido p
       join comercial_cotizacion q on q.organization_id=p.organization_id and q.id=p.cotizacion_id
@@ -65,13 +65,25 @@ async function reservar(config: { org: string; clip: boolean }, cmd: ClipComando
           where s.organization_id=c.organization_id and s.conversation_id=c.id and r.mode<>'commercial')
       for update of p`;
     if (!pedido) throw new ComercialError("clip_pedido_no_disponible", 404);
+    const general = cobrosGenerales(config.org);
+    if (general && bot && cmd.action === "clip_estado") {
+      const [origen] = await sql`select m.text from dispatch d
+        join message m on m.organization_id=d.organization_id and m.conversation_id=d.conversation_id
+        where d.organization_id=${config.org} and d.conversation_id=${cmd.conversationId}
+          and d.id=${cmd.dispatchId ?? null} and m.id=${cmd.mensajeId ?? null} and d.message_ids ? m.id
+          and d.scope_kind='commercial' and d.status in ('en_vuelo','entregado')
+          and m.scope_kind='commercial' and m.direction='in'
+          and m.created_at between clock_timestamp()-interval '24 hours' and clock_timestamp()`;
+      if (!origen || !await identificaPedido(sql, config.org, cmd.conversationId, pedido.id, origen.text ?? ""))
+        throw new ComercialError("seleccionar_pedido", 422);
+    }
     let oferta: Oferta | undefined;
     if (cmd.action !== "clip_estado") {
-      if (pedido.id !== pedidoPiloto) throw new ComercialError("clip_piloto_no_autorizado", 403);
-      const paralelo = pilotoMetodosPago(config.org, cmd.conversationId, pedido.id);
+      if (!alcanceCobro(config.org, cmd.conversationId, pedido.id)) throw new ComercialError("clip_piloto_no_autorizado", 403);
+      const paralelo = metodosPagoAutorizados(config.org, cmd.conversationId, pedido.id);
       if (!paralelo && cmd.metodoPago) throw new ComercialError("metodo_no_disponible", 422);
       const automatico = cmd.action === "clip_enlace_automatico";
-      if (automatico && (pedido.id !== idPedidoPilotoClip(config.org, cmd.conversationId, cmd.cotizacionId, pedido.version) ||
+      if (automatico && ((!cobrosGenerales(config.org) && pedido.id !== idPedidoPilotoClip(config.org, cmd.conversationId, cmd.cotizacionId, pedido.version)) ||
           cmd.mensajeId !== pedido.accepted_message_id)) {
         throw new ComercialError("clip_aceptacion_no_autorizada", 403);
       }
@@ -96,6 +108,10 @@ async function reservar(config: { org: string; clip: boolean }, cmd: ClipComando
           and m.text ~* '(pago|pagar|clip|cobro)'
           and m.text !~* '\\yno[[:space:]]+(quiero|deseo|voy|necesito|puedo|me[[:space:]]+mandes|envíes)')) `;
       if (!origen || process.env.ZERNIO_WHATSAPP_ENABLED !== "true") throw new ComercialError("clip_envio_no_autorizado", 422);
+      if (general && !automatico && !await identificaPedido(sql, config.org, cmd.conversationId, pedido.id, origen.text ?? ""))
+        throw new ComercialError("seleccionar_pedido", 422);
+      if (general && importeDefinitivo(pedido.snapshot) === null)
+        throw new ComercialError("clip_condiciones_no_definitivas", 422);
       if (paralelo) {
         if (pedido.estado === "pagado" || pedido.estado === "cancelado") return { cobro: null, nuevo: false, manual: pedido.estado };
         if (pedido.enlace || pedido.evidencia) throw new ComercialError("clip_pedido_con_otro_cobro");
@@ -278,14 +294,13 @@ export async function ejecutarClip(actor: Actor, cmd: ClipComando) {
         : actor.role !== "bot" || cmd.conversationId !== actor.conversationId)) {
     throw new ComercialError("sin_permiso", 403);
   }
-  const piloto = pilotoClip();
-  if ((!actor.userId || cmd.action !== "clip_estado") && piloto?.conversacion !== cmd.conversationId) {
+  if ((!actor.userId || cmd.action !== "clip_estado") && !alcanceCobro(org, cmd.conversationId)) {
     throw new ComercialError("clip_piloto_no_autorizado", 403);
   }
-  const paralelo = piloto && pilotoMetodosPago(org, cmd.conversationId, piloto.pedido);
+  const paralelo = organizacionMetodosPago() === org && alcanceCobro(org, cmd.conversationId);
   let config: Config | null = null;
   try { config = configClip(); } catch (error) { if (!paralelo) throw error; }
-  const reserva = await reservar({ org, clip: Boolean(config) }, cmd, piloto?.pedido ?? null);
+  const reserva = await reservar({ org, clip: Boolean(config) }, cmd, !actor.userId);
   if (reserva.oferta) {
     let clipUsable = false;
     if (config && reserva.cobro) {
@@ -401,11 +416,12 @@ async function encolarEnlace(config: Config, cobro: Cobro, cmd: Exclude<ClipComa
 }
 
 export async function motivoBloqueoCobro(job: { id: string; organizationId: string }, spei = false, combinado = false) {
-  const piloto = pilotoClip();
-  if ((spei || combinado ? organizacionMetodosPago() : organizacionClip()) !== job.organizationId || !piloto ||
+  const general = cobrosGenerales(job.organizationId);
+  const piloto = process.env.COMERCIAL_COBROS_ALCANCE === "organizacion" ? null : pilotoClip();
+  if ((spei || combinado ? organizacionMetodosPago() : organizacionClip()) !== job.organizationId || (!piloto && !general) ||
       process.env.ZERNIO_WHATSAPP_ENABLED !== "true") return "clip_desactivado";
   const banco = spei || combinado ? cuentaSpei() : null;
-  if (spei && (!banco || !pilotoMetodosPago(job.organizationId, piloto.conversacion, piloto.pedido))) return "spei_desactivado";
+  if (spei && !banco) return "spei_desactivado";
   const [permitido] = await getSql()`select coalesce(s.referencia,sp.referencia) as referencia,coalesce(s.importe,o.importe) as importe,m.text,
     o.incluye_spei,o.incluye_clip,cp.url,cp.estado,(cp.expires_at>clock_timestamp()) as vigente
     from zernio_whatsapp_outbox j
@@ -420,7 +436,7 @@ export async function motivoBloqueoCobro(job: { id: string; organizationId: stri
     join conversation c on c.id=j.conversation_id and c.organization_id=j.organization_id and c.id=q.conversation_id and c.contact_id=q.contact_id
     join dispatch d on d.id=j.source_dispatch_id and d.organization_id=j.organization_id and d.conversation_id=c.id
     where j.id=${job.id} and j.organization_id=${job.organizationId} and c.channel='whatsapp' and c.is_test=false
-      and c.id=${piloto.conversacion} and p.id=${piloto.pedido}
+      and (${general} or (c.id=${piloto?.conversacion ?? null} and p.id=${piloto?.pedido ?? null}))
       and exists(select 1 from agent_profile a where a.organization_id=c.organization_id and a.enabled)
       and c.channel_thread_ref=j.thread_ref and c.ai_enabled and c.handoff_at is null and c.handoff_pending_message_id is null
       and c.last_inbound_at between clock_timestamp()-interval '24 hours' and clock_timestamp()

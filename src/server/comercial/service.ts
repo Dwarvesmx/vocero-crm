@@ -7,11 +7,11 @@ import { preguntaDeAviso, respuestaAvisoEnContexto, autorizacionAvisoNatural, re
 import semilla from "./catalogo-v3.json";
 import cambiosConciliacion from "./catalogo-conciliacion-v3.json";
 import { previsualizarCatalogo } from "./catalogo-preview";
-import { interpretarAceptacion } from "./aceptacion";
+import { coincideAceptacionComercial, interpretarAceptacion } from "./aceptacion";
 import { ejecutarClip } from "./clip/cobro";
 import { idPedidoPilotoClip } from "./clip/pedido-piloto";
-import { metodosClipVerificados, organizacionClip, pilotoClip } from "./clip/cliente";
-import { aceptacionConPreferencia, importeDefinitivo, metodosPagoDisponibles, pilotoMetodosPago } from "./metodos-pago";
+import { metodosClipVerificados, organizacionClip } from "./clip/cliente";
+import { alcanceCobro, cobrosGenerales, aceptacionConPreferencia, importeDefinitivo, metodosPagoDisponibles, metodosPagoAutorizados } from "./metodos-pago";
 import { conciliarSpei } from "./spei";
 
 export const comercialEnabled = () => process.env.COMERCIAL_V1_ENABLED === "true";
@@ -19,7 +19,7 @@ function habilitado() { if (!comercialEnabled()) throw new ComercialError("no_di
 function identidad(actor: Actor) { return actor.userId ? `admin:${actor.userId}` : `bot:${actor.conversationId}`; }
 async function contexto(sql: TransactionSql, actor: Actor, conversationId: string) {
   if (!actor.userId && (actor.role !== "bot" || actor.conversationId !== conversationId)) throw new ComercialError("sin_permiso",403);
-  const [c] = await sql`select c.id,c.contact_id from conversation c join contact p on p.id=c.contact_id and p.organization_id=c.organization_id
+  const [c] = await sql`select c.id,c.contact_id,c.channel from conversation c join contact p on p.id=c.contact_id and p.organization_id=c.organization_id
     where c.organization_id=${actor.organizationId} and c.id=${conversationId} and c.is_test=false
       and not exists(select 1 from demo_session s where s.organization_id=c.organization_id and s.conversation_id=c.id and s.kind='external' and s.state='active')`;
   if (!c) throw new ComercialError("conversacion_no_disponible",404);
@@ -63,9 +63,9 @@ async function estadoAviso(sql: TransactionSql, org: string, quote: string, vers
 }
 
 async function opcionesPedido(sql: TransactionSql, org: string, conversacion: string, pedido: Record<string, unknown>, snapshot: Snapshot | null) {
-  if (typeof pedido.id !== "string" || !pilotoMetodosPago(org, conversacion, pedido.id)) return undefined;
+  if (typeof pedido.id !== "string" || !metodosPagoAutorizados(org, conversacion, pedido.id)) return undefined;
   const [actual] = await sql`select coalesce(cc.metodo_solicitado,case when cc.pedido_id is not null then 'clip' end,
-      case when s.pedido_id is not null then 'spei' end) as metodo,(s.pedido_id is not null) as spei_registrado,
+      case when s.pedido_id is not null then 'spei' end) as metodo,(s.pedido_id is not null) as spei_registrado,s.referencia,
     (c.channel='whatsapp' and c.ai_enabled and c.handoff_at is null and c.handoff_pending_message_id is null
       and c.channel_thread_ref is not null and c.last_inbound_at between clock_timestamp()-interval '24 hours' and clock_timestamp()
       and exists(select 1 from zernio_whatsapp_credentials z where z.organization_id=c.organization_id and z.enabled)
@@ -79,6 +79,7 @@ async function opcionesPedido(sql: TransactionSql, org: string, conversacion: st
   const elegible = actual?.whatsapp && pedido.estado === "pendiente" && !pedido.enlace && !pedido.evidencia && importeDefinitivo(snapshot) !== null;
   const metodos = elegible ? metodosPagoDisponibles() : [];
   return { disponibles: metodos, actual: actual?.metodo ?? null, speiRegistrado: actual?.spei_registrado === true,
+    ...(cobrosGenerales(org) && actual?.referencia && { referenciaSpei: String(actual.referencia) }),
     tarjetas: metodos.includes("tarjeta") ? metodosClipVerificados().filter(m => m !== "cash") : [] };
 }
 
@@ -92,7 +93,7 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
       if (!pedido) throw new ComercialError("no_encontrada", 404);
       cotizacionId = pedido.cotizacion_id;
     }
-    if (!actor.userId || conversationId) await contexto(sql,actor,conversationId ?? "");
+    const conversacion = !actor.userId || conversationId ? await contexto(sql,actor,conversationId ?? "") : null;
     const productos = await catalogo(sql,actor.organizationId);
     const cotizaciones = await sql`select q.*,v.snapshot from comercial_cotizacion q join comercial_version v
       on v.organization_id=q.organization_id and v.cotizacion_id=q.id and v.version=q.version
@@ -119,9 +120,10 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
     const pedidos = await sql`select p.* from comercial_pedido p join comercial_cotizacion q on q.id=p.cotizacion_id and q.organization_id=p.organization_id
       where p.organization_id=${actor.organizationId} and (${conversationId ?? null}::text is null or q.conversation_id=${conversationId ?? null})
       and (${cotizacionId ?? null}::text is null or q.id=${cotizacionId ?? null}) order by p.created_at desc limit 100`;
-    const piloto = pilotoClip();
+    const general = !actor.userId && cobrosGenerales(actor.organizationId) && conversacion?.channel === "whatsapp";
     const clipDisponible = organizacionClip() === actor.organizationId &&
-      (Boolean(actor.userId) || Boolean(piloto && piloto.conversacion === conversationId));
+      (!cobrosGenerales(actor.organizationId) || Boolean(actor.userId) || general && metodosPagoDisponibles().some(metodo => metodo !== "spei")) &&
+      (Boolean(actor.userId) || Boolean(conversationId && alcanceCobro(actor.organizationId, conversationId)));
     if (actor.userId && pedidos.length) {
       const cobros = await sql`select cc.pedido_id,cc.clip_id,cc.importe,cc.moneda,
         case when cc.estado='generado' and cc.expires_at<=clock_timestamp() then 'vencido'
@@ -158,9 +160,8 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
         pedido.importeCobro = totales.find(o => o.pedido_id === pedido.id)?.importe ?? pedido.spei?.importe ?? null;
       }
     }
-    if (!actor.userId && conversationId && piloto && pilotoMetodosPago(actor.organizationId, conversationId, piloto.pedido)) {
-      const pedido = pedidos.find(p => p.id === piloto.pedido);
-      if (pedido) {
+    if (!actor.userId && conversationId && alcanceCobro(actor.organizationId, conversationId)) {
+      for (const pedido of pedidos) {
         const q = cotizaciones.find(c => c.id === pedido.cotizacion_id);
         pedido.opcionesPago = await opcionesPedido(sql, actor.organizationId, conversationId, pedido,
           q?.estado === "aceptada" && q.aprobada_version === pedido.version && q.version === pedido.version && q.accepted_message_id ? q.snapshot : null);
@@ -185,7 +186,8 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
       where r.organization_id=${actor.organizationId} and (${pedidoId ?? null}::text is null or p.id=${pedidoId ?? null})
       order by (r.estado='conciliado'),r.created_at desc limit 100` : [];
     return { productos: actor.userId ? productos : productos.filter(p => p.activo), cotizaciones,
-      ...(clipDisponible && { clipDisponible: true }), negociacionActiva, nuevoProyectoPendiente:Boolean(proyectoNuevo), pedidos: actor.userId ? pedidos : pedidos.map(p => ({ id:p.id,cotizacion_id:p.cotizacion_id,version:p.version,estado:p.estado,enlace:p.enlace,...(p.opcionesPago && { opcionesPago:p.opcionesPago }) })), eventos, versiones,
+      ...(clipDisponible && { clipDisponible: true }), ...(general && { cobrosGenerales: true }),
+      negociacionActiva, nuevoProyectoPendiente:Boolean(proyectoNuevo), pedidos: actor.userId ? pedidos : pedidos.map(p => ({ id:p.id,cotizacion_id:p.cotizacion_id,version:p.version,estado:p.estado,enlace:p.enlace,...(p.opcionesPago && { opcionesPago:p.opcionesPago }) })), eventos, versiones,
       ...(actor.userId && { verificacion }) };
   });
 }
@@ -472,17 +474,28 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
           result = { cotizacionId: quoteId, version: cmd.version, estado: q.estado, consentimiento:{registrado:Boolean(cmd.mensajeAvisoId && !diagnosticoAviso),preguntaPendiente:!cmd.mensajeAvisoId} };
         } else if (cmd.action === "aceptar") {
           if (q.estado !== "aprobada" || q.aprobada_version !== cmd.version) throw new ComercialError("falta_aprobacion");
+          const general = cobrosGenerales(actor.organizationId);
           const [m] = await sql`select m.id,m.text,m.created_at from message m join comercial_version v on v.organization_id=m.organization_id
             and v.cotizacion_id=${quoteId} and v.version=${cmd.version}
             where m.organization_id=${actor.organizationId} and m.conversation_id=${cmd.conversationId} and m.id=${cmd.mensajeId}
             and m.direction='in' and m.scope_kind='commercial' and m.created_at >= v.created_at
             and m.created_at <= clock_timestamp()
+            and (not ${general} or (m.created_at>clock_timestamp()-interval '24 hours'
+              and (${Boolean(actor.userId)} or exists(select 1 from dispatch d
+                where d.organization_id=m.organization_id and d.conversation_id=m.conversation_id
+                and d.id=${cmd.dispatchId ?? null} and d.scope_kind='commercial'
+                and d.status in ('en_vuelo','entregado') and d.message_ids ? m.id))
+              and not exists(select 1 from message posterior where posterior.organization_id=m.organization_id
+                and posterior.conversation_id=m.conversation_id and posterior.direction='in' and posterior.scope_kind='commercial'
+                and (posterior.created_at,posterior.id)>(m.created_at,m.id))
+              and not exists(select 1 from comercial_cotizacion usada where usada.organization_id=m.organization_id
+                and usada.conversation_id=m.conversation_id and usada.accepted_message_id=m.id)))
             and m.created_at >= coalesce((select max(created_at) from comercial_evento where organization_id=${actor.organizationId}
               and cotizacion_id=${quoteId} and action='decidir'),v.created_at)`;
           if (!m) throw new ComercialError("evidencia_aceptacion_invalida",422);
           const texto = String(m.text ?? "");
           const pedidoPrevisto = idPedidoPilotoClip(actor.organizationId, cmd.conversationId, quoteId, cmd.version);
-          const intencion = interpretarAceptacion(pilotoMetodosPago(actor.organizationId, cmd.conversationId, pedidoPrevisto)
+          const intencion = interpretarAceptacion(metodosPagoAutorizados(actor.organizationId, cmd.conversationId, pedidoPrevisto)
             ? aceptacionConPreferencia(texto) : texto, [
             snapshot.especial ?? "", ...snapshot.conceptos.map(concepto => concepto.producto.nombre),
           ]);
@@ -495,30 +508,50 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
               and anterior.id=(select id from message where organization_id=${actor.organizationId}
                 and conversation_id=${cmd.conversationId} and scope_kind='commercial' and id<>${cmd.mensajeId}
                 and created_at<=${m.created_at} order by created_at desc,id desc limit 1)`;
-          const [otraAprobada] = await sql`select 1 from comercial_cotizacion
-            where organization_id=${actor.organizationId} and conversation_id=${cmd.conversationId}
-              and id<>${quoteId} and estado='aprobada' limit 1`;
           const preguntaCoincide = pregunta?.cotizacion_id === quoteId && pregunta?.version === String(cmd.version);
-          if (!intencion || (pregunta ? !preguntaCoincide : intencion !== 'explicita' || otraAprobada)) {
+          let acreditada: boolean;
+          if (general) {
+            const candidatas = await sql<{id:string;version:number;snapshot:Snapshot}[]>`select c.id,c.version,v.snapshot
+              from comercial_cotizacion c join comercial_version v on v.organization_id=c.organization_id
+                and v.cotizacion_id=c.id and v.version=c.version
+              where c.organization_id=${actor.organizationId} and c.conversation_id=${cmd.conversationId}
+                and c.estado='aprobada' and c.aprobada_version=c.version`;
+            const frase = aceptacionConPreferencia(texto);
+            const coincidencias = candidatas.filter(c => coincideAceptacionComercial(frase, {
+              id:c.id, version:c.version, importe:c.snapshot.unico,
+              alcances:[c.snapshot.especial ?? "", ...c.snapshot.conceptos.map(concepto => concepto.producto.nombre)],
+            }) === "explicita");
+            const sinProyectoNiFolio = !/\bfolio\b/i.test(frase) && coincideAceptacionComercial(frase, {
+              id:quoteId, version:cmd.version, importe:snapshot.unico, alcances:[],
+            }) === "explicita";
+            acreditada = coincidencias.length === 1 ? coincidencias[0]?.id === quoteId && (!sinProyectoNiFolio || !pregunta || preguntaCoincide) :
+              Boolean(preguntaCoincide && (intencion === "breve" ||
+                coincidencias.some(c => c.id === quoteId)));
+          } else {
+            const [otraAprobada] = await sql`select 1 from comercial_cotizacion
+              where organization_id=${actor.organizationId} and conversation_id=${cmd.conversationId}
+                and id<>${quoteId} and estado='aprobada' limit 1`;
+            acreditada = Boolean(intencion && (pregunta ? preguntaCoincide : intencion === 'explicita' && !otraAprobada));
+          }
+          if (!acreditada) {
             throw new ComercialError("intencion_aceptacion_no_acreditada",422);
           }
           await sql`update comercial_cotizacion set estado='aceptada',accepted_message_id=${cmd.mensajeId} where organization_id=${actor.organizationId} and id=${quoteId}`;
           result = { cotizacionId: quoteId, version: cmd.version, estado: "aceptada" };
         } else if (cmd.action === "contratar") {
           if (q.estado !== "aceptada" || q.aprobada_version !== cmd.version) throw new ComercialError("falta_aceptacion");
-          const piloto = pilotoClip();
           const idPrevisto = idPedidoPilotoClip(actor.organizationId, cmd.conversationId, quoteId, cmd.version);
-          const coincidePiloto = (organizacionClip() === actor.organizationId &&
-            piloto?.conversacion === cmd.conversationId && piloto.pedido === idPrevisto) ||
-            pilotoMetodosPago(actor.organizationId, cmd.conversationId, idPrevisto);
+          const dentroDelAlcance = (organizacionClip() === actor.organizationId &&
+            alcanceCobro(actor.organizationId, cmd.conversationId, idPrevisto)) ||
+            metodosPagoAutorizados(actor.organizationId, cmd.conversationId, idPrevisto);
           await sql`insert into comercial_pedido(id,organization_id,cotizacion_id,version)
-            values(${coincidePiloto ? idPrevisto : randomUUID()},${actor.organizationId},${quoteId},${cmd.version})
+            values(${dentroDelAlcance ? idPrevisto : randomUUID()},${actor.organizationId},${quoteId},${cmd.version})
             on conflict(organization_id,cotizacion_id) do nothing`;
           const [p] = await sql`select * from comercial_pedido where organization_id=${actor.organizationId} and cotizacion_id=${quoteId}`;
           const opcionesPago = !actor.userId && p && await opcionesPedido(sql, actor.organizationId, cmd.conversationId, p, snapshot);
           result = { pedido: actor.userId ? p : { id:p!.id,cotizacion_id:p!.cotizacion_id,version:p!.version,estado:p!.estado,enlace:p!.enlace },
             ...(opcionesPago && { opcionesPago }),
-            ...(!opcionesPago && !actor.userId && coincidePiloto && p?.id === idPrevisto && p.estado === "pendiente" && !p.enlace && !p.evidencia &&
+            ...(!opcionesPago && !actor.userId && dentroDelAlcance && (p?.id === idPrevisto || cobrosGenerales(actor.organizationId)) && p?.estado === "pendiente" && !p.enlace && !p.evidencia &&
               { clipAutomatico: true }) };
         } else if (cmd.action === "spei_comprobante" || cmd.action === "spei_revision" || cmd.action === "spei_confirmar" || cmd.action === "spei_incidencia") {
           result = await conciliarSpei(sql, actor, cmd);

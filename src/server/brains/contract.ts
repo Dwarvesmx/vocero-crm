@@ -39,6 +39,7 @@ export type MensajeDelEvento = {
   location?: UbicacionDelEvento;
   /** 031 — Solo si `type` es `contacts`: los nombres de las tarjetas. */
   contacts?: { name: string }[];
+  comprobanteZernio?: true;
 };
 
 /**
@@ -160,6 +161,11 @@ function mensajeDelEvento(m: MensajeParaEvento): MensajeDelEvento {
     // 031 — Las llaves nuevas van SOLO cuando aplican, y siempre después de
     // las de antes: así el cuerpo fijado en la prueba gemela no cambia.
     if (m.media.fileName) evento.fileName = m.media.fileName;
+  }
+  if (m.media?.payload && typeof m.media.payload === "object" && "comprobanteZernio" in m.media.payload &&
+      m.media.payload.comprobanteZernio === true && (m.type === "document" || m.type === "image")) {
+    evento.comprobanteZernio = true;
+    evento.mimeType = m.media.mimeType;
   }
   if (m.type === "location") {
     const ubicacion = ubicacionDe(m.media?.payload);

@@ -5,7 +5,7 @@ import { scoped } from "@/lib/db/tenant";
 import { normalizeMx } from "@/lib/meta/client";
 import { publish } from "@/server/events/bus";
 import { getCredentialsByPhoneNumberId } from "@/server/whatsapp/credentials";
-import { ensureAssetAvailable } from "@/server/whatsapp/media";
+import { ensureAssetAvailable, saveMediaFile } from "@/server/whatsapp/media";
 import type { Channel } from "@/lib/channels";
 import type {
   WebhookMediaPayload,
@@ -99,6 +99,7 @@ type MediaInput = {
   caption: string | null;
   payload: unknown;
   fetchStatus: "available" | "pending";
+  archivo?: Buffer;
 };
 
 /**
@@ -520,10 +521,20 @@ export async function ingestInboundMessage(input: {
       replyToWaMessageId: input.replyToWaMessageId ?? null,
       waTimestamp,
     };
+  let adjuntoPersistido: typeof schema.mediaAsset.$inferSelect | undefined;
   const inserted = input.conservarOrden
     ? await db.transaction(async (tx) => {
         const rows = await tx.insert(schema.message).values(values)
           .onConflictDoNothing({ target: [schema.message.waMessageId] }).returning();
+        if (rows[0] && input.media?.archivo) {
+          const archivo = input.media.archivo, id = newId("mediaAsset");
+          const storagePath = await saveMediaFile(organizationId, id, archivo, input.media.mimeType ?? undefined);
+          [adjuntoPersistido] = await tx.insert(schema.mediaAsset).values({ id, organizationId, kind: input.media.kind,
+            mimeType: input.media.mimeType, caption: input.media.caption, payload: input.media.payload, storagePath,
+            fileSize: archivo.length, fetchStatus: "available" }).returning();
+          await tx.update(schema.message).set({ mediaAssetId: id }).where(eq(schema.message.id, rows[0].id));
+          rows[0].mediaAssetId = id;
+        }
         if (rows[0]) await tx.update(schema.conversation).set({
           lastInboundAt: sql`greatest(${schema.conversation.lastInboundAt}, ${waTimestamp.toISOString()}::timestamp)`,
           lastMessageAt: sql`greatest(${schema.conversation.lastMessageAt}, ${waTimestamp.toISOString()}::timestamp)`,
@@ -564,9 +575,7 @@ export async function ingestInboundMessage(input: {
     return;
   }
 
-  const asset = input.media
-    ? await attachMediaAsset(organizationId, message.id, input.media)
-    : null;
+  const asset = adjuntoPersistido ?? (input.media ? await attachMediaAsset(organizationId, message.id, input.media) : null);
 
   if (!input.conservarOrden) await db
     .update(schema.conversation)

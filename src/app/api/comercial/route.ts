@@ -6,7 +6,8 @@ export const dynamic = "force-dynamic";
 export const GET = withAuth(async (session,req: Request) => {
   if (!comercialEnabled()) return apiError(404,"not_found","No disponible");
   const url = new URL(req.url);
-  try { return Response.json(await comercialLeer(session,url.searchParams.get("conversationId") ?? undefined,url.searchParams.get("cotizacionId") ?? undefined)); }
+  try { return Response.json(await comercialLeer(session,url.searchParams.get("conversationId") ?? undefined,
+    url.searchParams.get("cotizacionId") ?? undefined,url.searchParams.get("pedidoId") ?? undefined)); }
   catch (e) { return comercialError(e); }
 });
 export const POST = withAuth(async (session,req: Request) => {

@@ -13,6 +13,7 @@ const password=randomBytes(24).toString("hex"),passfile=join(dir,"init-pw");
 const bin=process.env.COMERCIAL_PG_BIN??"C:/Program Files/PostgreSQL/16/bin";
 const env=Object.fromEntries(["SystemRoot","WINDIR","PATH","Path","TEMP","TMP","COMSPEC","USERPROFILE","LOCALAPPDATA","APPDATA","ProgramFiles"].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
 const dsn=`postgres://comercial:${password}@127.0.0.1:55546/postgres`;
+const metodos=process.argv.includes("--clip-metodos");
 const local={...env,DATABASE_URL:dsn,APP_BASE_URL:"http://127.0.0.1:55547",BETTER_AUTH_SECRET:"synthetic-commercial-test-secret-only",ENCRYPTION_KEY:Buffer.alloc(32).toString("base64"),META_WEBHOOK_VERIFY_TOKEN:"synthetic-commercial-test",COMERCIAL_TEST:"1",COMERCIAL_V1_ENABLED:"true",COMERCIAL_BOT_ENABLED:"true",COMERCIAL_BOT_ORG_ID:"comercial-test",BOT_API_KEY:"synthetic-commercial-test-bot-key",NEXT_TELEMETRY_DISABLED:"1",MEDIA_DIR:join(dir,"media"),WA_MOCK_ENABLED:"1",NEA_COMERCIAL_PATH:process.env.NEA_COMERCIAL_PATH??"../nea-comercial-v1",COMERCIAL_REAL_MODEL_TEST:process.env.COMERCIAL_REAL_MODEL_TEST??"0",COMERCIAL_REAL_MODEL:process.env.COMERCIAL_REAL_MODEL??"google/gemini-3-flash-preview",COMERCIAL_REAL_CASES:process.env.COMERCIAL_REAL_CASES??""};
 function ejecutar(exe,args,vars=env){const r=spawnSync(exe,args,{env:vars,stdio:"inherit",windowsHide:true,timeout:600000});if(r.error)throw r.error;if(r.status!==0)throw Error(`Falló comando local (${r.status})`);}
 function pg(exe,args){ejecutar(join(bin,exe+(process.platform==="win32"?".exe":"")),args);}
@@ -29,7 +30,7 @@ try{
   const journal=JSON.parse(readFileSync("drizzle/meta/_journal.json","utf8"));
   const base=join(dir,"base");mkdirSync(join(base,"meta"),{recursive:true});
   const clip=process.argv.includes("--clip")||process.argv.includes("--clip-auto");
-  const entries=journal.entries.filter(e=>e.idx<(clip?45:44));
+  const entries=journal.entries.filter(e=>e.idx<(metodos?47:clip?45:44));
   writeFileSync(join(base,"meta/_journal.json"),JSON.stringify({...journal,entries}));
   for(const e of entries)writeFileSync(join(base,e.tag+".sql"),readFileSync(join("drizzle",e.tag+".sql")));
   await migrate(drizzle(sql),{migrationsFolder:base});
@@ -39,23 +40,23 @@ try{
   await migrate(drizzle(sql),{migrationsFolder:base}); // Migrador del código anterior: sin downgrade.
   const [count]=await sql`select count(*)::int as n from drizzle.__drizzle_migrations`;
   const [sentinel]=await sql`select name from organization where id='sentinela'`;
-  if(count.n!==46||sentinel.name!=="Registro previo sintético")throw Error("Migración no conserva base");
-  console.log("Migración a 0045 aplicada y reejecutada; migrador anterior compatible; journal 46, fila previa conservada.");
+  if(count.n!==48||sentinel.name!=="Registro previo sintético")throw Error("Migración no conserva base");
+  console.log("Migración a 0047 aplicada y reejecutada; migrador anterior compatible; journal 48, fila previa conservada.");
  }finally{await sql.end();}
  if(process.argv.includes("--inc01-diagnostico")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","Diagnóstico focalizado INC-01"],local);
  } else if(process.argv.includes("--inc01")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","INC-01"],local);
- } else if(process.argv.includes("--circuit") || process.argv.includes("--clip") || process.argv.includes("--clip-auto")){
-  const clip=process.argv.includes("--clip")||process.argv.includes("--clip-auto");
+ } else if(process.argv.includes("--circuit") || process.argv.includes("--clip") || process.argv.includes("--clip-auto") || metodos){
+  const clip=process.argv.includes("--clip")||process.argv.includes("--clip-auto")||metodos;
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/lukas-circuito.integration.test.ts"],{...local,
-   CLIP_TEST:clip?"1":"0",CLIP_AUTO_TEST:process.argv.includes("--clip-auto")?"1":"0",
+   CLIP_TEST:clip?"1":"0",CLIP_AUTO_TEST:process.argv.includes("--clip-auto")?"1":"0",CLIP_METODOS_TEST:metodos?"1":"0",
    NEA_COMERCIAL_PATH:process.env.NEA_COMERCIAL_PATH??"../nea-catalogo-consolidado",
    APP_BASE_URL:"http://127.0.0.1:55548",ZERNIO_BASE_URL:"http://127.0.0.1:55548/provider",
    BRAIN_DISPATCH_URL:"http://127.0.0.1:55549/vocero/dispatch",ZERNIO_WHATSAPP_ENABLED:"true",
    ZERNIO_NEA_DISPATCH_ENABLED:"true",ZERNIO_NEA_RESPONSE_ID_ENABLED:"true",ZERNIO_NEA_AUTO_ENABLED:"true",
    CIRCUITO_PYTHON:resolve(process.env.CIRCUITO_PYTHON??"../tmp/nea-test-venv/Scripts/python.exe"),
-   CIRCUITO_REPORT:resolve(process.env.CIRCUITO_REPORT??(process.argv.includes("--clip-auto")?"../tmp/evidencia-clip-04.json":clip?"../tmp/evidencia-clip-01.json":"../tmp/evidencia-lukas-circuito.json"))});
+   CIRCUITO_REPORT:resolve(process.env.CIRCUITO_REPORT??(metodos?"../tmp/evidencia-clip-06-paralelo.json":process.argv.includes("--clip-auto")?"../tmp/evidencia-clip-04.json":clip?"../tmp/evidencia-clip-01.json":"../tmp/evidencia-lukas-circuito.json"))});
  } else if(!process.argv.includes("--ui-only")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","tests/unit/nav.test.ts"],local);
   ejecutar(process.execPath,["node_modules/typescript/bin/tsc","--noEmit"],local);

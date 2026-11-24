@@ -14,6 +14,7 @@ export async function enviarTextoWhatsAppZernio(input: {
   conversationId: string;
   texto: string;
   idempotencyKey: string;
+  plantilla?: { nombre: string; idioma: string; parametros: string[] };
 }): Promise<string> {
   if (!input.token || !input.cuentaAutorizada || !input.conversationId ||
       !input.texto || !input.idempotencyKey) {
@@ -21,16 +22,26 @@ export async function enviarTextoWhatsAppZernio(input: {
   }
   let data: unknown;
   try {
+    if (input.plantilla) {
+      const query = new URLSearchParams({ accountId: input.cuentaAutorizada, status: "APPROVED" });
+      const lista = z.object({ templates: z.array(z.object({ name: z.string(), language: z.string(), status: z.string(), category: z.string() })) })
+        .safeParse(await zernioFetch(`/whatsapp/templates?${query}`, { token: input.token, method: "GET", timeoutMs: 8000 }));
+      if (!lista.success || !lista.data.templates.some(t => t.name === input.plantilla!.nombre && t.language === input.plantilla!.idioma &&
+          t.status === "APPROVED" && t.category === "UTILITY")) throw new MetaApiError("Plantilla no disponible", { status: 422, type: "plantilla_pago_no_disponible" });
+    }
     data = await zernioFetch(
       `/inbox/conversations/${encodeURIComponent(input.conversationId)}/messages`,
       { method: "POST", token: input.token, timeoutMs: 15000,
         headers: { "Idempotency-Key": input.idempotencyKey },
-        body: { accountId: input.cuentaAutorizada, message: input.texto } }
+        body: { accountId: input.cuentaAutorizada, ...(input.plantilla ? {
+          templateName: input.plantilla.nombre, templateLanguage: input.plantilla.idioma, templateParams: input.plantilla.parametros,
+        } : { message: input.texto }) } }
     );
   } catch (error) {
     const status = error instanceof MetaApiError ? error.status : 0;
     // El cuerpo de error del proveedor puede incluir datos de conversación.
-    throw new MetaApiError("No se pudo enviar por Zernio", { status });
+    throw new MetaApiError("No se pudo enviar por Zernio", { status,
+      type: error instanceof MetaApiError && error.type === "plantilla_pago_no_disponible" ? error.type : null });
   }
   const parsed = respuesta.safeParse(data);
   if (!parsed.success) throw new Error("Zernio no confirmó el identificador del mensaje");

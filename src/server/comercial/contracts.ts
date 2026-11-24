@@ -3,6 +3,9 @@ import { z } from "zod";
 const id = z.string().trim().min(1).max(120);
 const texto = z.string().trim().min(1).max(6000);
 const dinero = z.number().int().min(0).max(100_000_000);
+export const metodoCobro = z.enum(["tarjeta", "oxxo", "spei"]);
+export type MetodoCobro = z.infer<typeof metodoCobro>;
+const referenciaBancaria = z.string().trim().regex(/^[A-Za-z0-9-]{6,40}$/).transform(value => value.toUpperCase());
 export const productoSchema = z.object({
   id, nombre: texto, descripcion: texto, tipo: z.enum(["producto", "extra", "especializacion"]),
   caracteristicas: z.array(texto).max(40), exclusiones: z.array(texto).max(40),
@@ -42,10 +45,14 @@ export const comandoSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("solicitar_aprobacion"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), mensajeAvisoId: id.optional(), eventoDiagnosticoId: id.optional() }).strict(),
   z.object({ action: z.literal("aceptar"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), mensajeId: id }).strict(),
   z.object({ action: z.literal("contratar"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive() }).strict(),
-  z.object({ action: z.literal("clip_enlace"), requestKey: id, conversationId: id, cotizacionId: id, mensajeId: id, dispatchId: id }).strict(),
-  z.object({ action: z.literal("clip_enlace_automatico"), requestKey: id, conversationId: id, cotizacionId: id, mensajeId: id, dispatchId: id }).strict(),
+  z.object({ action: z.literal("clip_enlace"), requestKey: id, conversationId: id, cotizacionId: id, mensajeId: id, dispatchId: id, metodoPago: metodoCobro.optional() }).strict(),
+  z.object({ action: z.literal("clip_enlace_automatico"), requestKey: id, conversationId: id, cotizacionId: id, mensajeId: id, dispatchId: id, metodoPago: metodoCobro.optional() }).strict(),
   z.object({ action: z.literal("clip_estado"), requestKey: id, conversationId: id, cotizacionId: id }).strict(),
   z.object({ action: z.literal("pago"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), estado: z.enum(["pendiente", "en_verificacion", "pagado", "cancelado"]), evidencia: texto.optional(), enlace: z.string().max(2048).optional() }).strict(),
+  z.object({ action: z.literal("spei_comprobante"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), mensajeId: id, dispatchId: id.optional() }).strict(),
+  z.object({ action: z.literal("spei_revision"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), comprobanteId: id }).strict(),
+  z.object({ action: z.literal("spei_confirmar"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), importe: dinero.min(1), rastreo: referenciaBancaria.optional(), operacionBanco: referenciaBancaria, verificadoEnBBVA: z.literal(true), evidenciaBanco: z.string().trim().min(5).max(300), comprobanteId: id.optional() }).strict(),
+  z.object({ action: z.literal("spei_incidencia"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), motivo: z.enum(["importe_incorrecto", "pago_duplicado", "conciliacion_pendiente", "comprobante_insuficiente"]), rastreo: referenciaBancaria.optional(), importe: dinero.optional(), comprobanteId: id.optional() }).strict(),
 ]);
 export type Comando = z.infer<typeof comandoSchema>;
 export type Actor = { organizationId: string; userId?: string; role: string; conversationId?: string };

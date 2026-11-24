@@ -19,7 +19,8 @@ const eventoSchema = z.object({
     conversationId: texto,
     platform: z.literal("whatsapp"),
     direction: z.enum(["incoming", "outgoing"]),
-    text: z.string().nullable(),
+    text: z.string().nullable().default(null),
+    attachments: z.array(z.object({ type: z.string().optional(), payload: z.object({ id: z.string().max(150).optional() }).optional() })).max(20).optional(),
     sentAt: z.string().datetime({ offset: true }),
     source: z.string().optional(),
     sender: z.object({

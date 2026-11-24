@@ -53,6 +53,7 @@ export const comercialCobroClip = pgTable("comercial_cobro_clip", {
   moneda: text("moneda").notNull().default("MXN"),
   estado: text("estado").notNull(),
   metodo: text("metodo"),
+  metodoSolicitado: text("metodo_solicitado"),
   recibo: text("recibo"),
   transaccionId: uuid("transaccion_id"),
   incidencia: text("incidencia"),
@@ -67,7 +68,47 @@ export const comercialCobroClip = pgTable("comercial_cobro_clip", {
   check("comercial_cobro_clip_importe_check", sql`${t.importe} >= 100`),
   check("comercial_cobro_clip_moneda_check", sql`${t.moneda} = 'MXN'`),
   check("comercial_cobro_clip_estado_check", sql`${t.estado} IN ('creando','incierto','creacion_rechazada','generado','en_verificacion','pagado','vencido','cancelado')`),
+  check("comercial_clip_metodo_solicitado_ck", sql`${t.metodoSolicitado} in ('tarjeta','oxxo')`),
 ]);
+export const comercialCobroSpei = pgTable("comercial_cobro_spei", {
+  pedidoId: text("pedido_id").primaryKey().references(() => comercialPedido.id, { onDelete: "restrict" }),
+  organizationId: comercialOrg(),
+  importe: integer("importe").notNull(),
+  referencia: text("referencia").unique().notNull(),
+  jobId: text("job_id").unique(),
+  mensajeId: text("mensaje_id"),
+  comprobanteId: text("comprobante_id"),
+  rastreo: text("rastreo"),
+  verificadoPor: text("verificado_por"),
+  conciliadoAt: timestamp("conciliado_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, t => [unique().on(t.organizationId, t.rastreo), check("comercial_spei_importe_ck", sql`${t.importe} >= 100`)]);
+export const comercialOfertaPago = pgTable("comercial_oferta_pago", {
+  pedidoId: text("pedido_id").primaryKey().references(() => comercialPedido.id), organizationId: comercialOrg(),
+  importe: integer("importe").notNull(), jobId: text("job_id").unique(),
+  incluyeClip: boolean("incluye_clip").notNull().default(false), incluyeSpei: boolean("incluye_spei").notNull().default(false),
+});
+export const comercialIngreso = pgTable("comercial_ingreso", {
+  id: text("id").primaryKey(), organizationId: comercialOrg(), pedidoId: text("pedido_id").notNull().references(() => comercialPedido.id),
+  proveedor: text("proveedor").notNull(), referencia: text("referencia").notNull(), importe: integer("importe").notNull(),
+  aplicado: integer("aplicado").notNull(), evidencia: jsonb("evidencia").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, t => [unique().on(t.organizationId,t.proveedor,t.referencia), index("comercial_ingreso_pedido_idx").on(t.pedidoId),
+  check("comercial_ingreso_importe_ck", sql`${t.importe}>0 and ${t.aplicado} between 0 and ${t.importe}`)]);
+export const comercialComprobante = pgTable("comercial_comprobante", {
+  id: text("id").primaryKey(), organizationId: comercialOrg(), pedidoId: text("pedido_id").notNull().references(() => comercialPedido.id),
+  mensajeId: text("mensaje_id").notNull(), assetId: text("asset_id").notNull(), huella: text("huella").notNull(),
+  importeDeclarado: integer("importe_declarado"), estado: text("estado").notNull().default("recibido"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, t => [unique().on(t.organizationId,t.pedidoId,t.huella), index("comercial_comprobante_pedido_idx").on(t.pedidoId),
+  check("comercial_comprobante_estado_ck", sql`${t.estado} in ('recibido','en_revision','conciliado','incidencia')`)]);
+export const comercialAvisoPago = pgTable("comercial_aviso_pago", {
+  id: text("id").primaryKey(), organizationId: comercialOrg(), pedidoId: text("pedido_id").notNull().references(() => comercialPedido.id),
+  eventoId: text("evento_id").notNull(), tipo: text("tipo").notNull(), conversacionId: text("conversacion_id").notNull(),
+  administrador: text("administrador"), texto: text("texto").notNull(), parametros: jsonb("parametros").$type<string[]>().notNull(),
+  jobId: text("job_id").unique(), motivo: text("motivo"), createdAt: timestamp("created_at").notNull().defaultNow(),
+  revisarAt: timestamp("revisar_at").notNull().defaultNow(),
+}, t => [unique().on(t.organizationId,t.eventoId,t.conversacionId), index("comercial_aviso_pago_pedido_idx").on(t.pedidoId)]);
 export const comercialEvento = pgTable("comercial_evento", {
   id: text("id").primaryKey(), organizationId: comercialOrg(), cotizacionId: text("cotizacion_id"),
   actor: text("actor").notNull(), action: text("action").notNull(), data: jsonb("data").notNull(),

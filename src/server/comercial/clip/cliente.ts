@@ -52,6 +52,10 @@ export const avisoClip = z.union([avisoActual, z.object({
 })]);
 
 const metodo = z.enum(["debit", "credit", "cash"]);
+export function metodosClipVerificados() {
+  const metodos = z.array(metodo).nonempty().safeParse(process.env.CLIP_CHECKOUT_METODOS_VERIFICADOS?.split(",").map(m => m.trim()));
+  return metodos.success ? [...new Set(metodos.data)] : [];
+}
 export function organizacionClip() {
   return process.env.COMERCIAL_V1_ENABLED === "true" && process.env.CLIP_CHECKOUT_ENABLED === "true"
     ? process.env.CLIP_CHECKOUT_ORG_ID || null : null;
@@ -66,11 +70,11 @@ export function configClip() {
   if (!org) throw new ComercialError("clip_no_disponible", 404);
   const key = process.env.CLIP_CHECKOUT_API_KEY?.trim();
   const secret = process.env.CLIP_CHECKOUT_SECRET_KEY?.trim();
-  const metodos = z.array(metodo).nonempty().safeParse(process.env.CLIP_CHECKOUT_METODOS_VERIFICADOS?.split(",").map(m => m.trim()));
+  const metodos = metodosClipVerificados();
   let base: string | undefined;
   try { base = new URL(enlaceSeguro(process.env.APP_BASE_URL ?? "")).origin; } catch { /* configuración incompleta */ }
-  if (!key || !secret || !metodos.success || !base) throw new ComercialError("clip_configuracion_incompleta", 503);
-  return { org, base, metodos: [...new Set(metodos.data)], authorization: "Basic " + Buffer.from(key + ":" + secret).toString("base64") };
+  if (!key || !secret || !metodos.length || !base) throw new ComercialError("clip_configuracion_incompleta", 503);
+  return { org, base, metodos, authorization: "Basic " + Buffer.from(key + ":" + secret).toString("base64") };
 }
 type Config = ReturnType<typeof configClip>;
 export type AvisoClip = z.infer<typeof avisoClip>;

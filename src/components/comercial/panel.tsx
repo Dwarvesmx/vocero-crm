@@ -12,7 +12,7 @@ import type { Comando, Producto, Propuesta, Snapshot } from "@/server/comercial/
 type Cotizacion = { id: string; conversation_id: string; contact_id: string; version: number; estado: string; snapshot: Snapshot; consentimiento?: {registrado:boolean}; aviso?: {estado:string} | null };
 type CobroClip = {
   clip_id: string | null; importe: number; moneda: string; estado: string; url: string | null;
-  metodo: string | null; recibo: string | null; incidencia: string | null; envio: string | null;
+  metodo: string | null; metodo_solicitado?: "tarjeta" | "oxxo" | null; recibo: string | null; incidencia: string | null; envio: string | null;
   expires_at: string | null; verified_at: string | null;
 };
 const estadoClip: Record<string, string> = {
@@ -21,20 +21,29 @@ const estadoClip: Record<string, string> = {
   vencido: "Enlace vencido", cancelado: "Enlace cancelado",
 };
 const envioClip: Record<string, string> = {
-  pendiente: "En cola", procesando: "En proceso", completado: "Enviado", fallido: "Falló", cancelado: "Bloqueado",
+  pendiente: "En cola", procesando: "En proceso", completado: "Enviado", fallido: "Falló", cancelado: "Bloqueado", incierto: "Por conciliar",
 };
 const incidenciaClip: Record<string, string> = { reembolsado: "Reembolso confirmado", reembolso_parcial: "Reembolso parcial", disputa: "Disputa confirmada" };
 const fechaClip = (value: string) => new Intl.DateTimeFormat("es-MX", { dateStyle: "short", timeStyle: "short" }).format(new Date(value));
-type Pedido = { clip?: CobroClip | null; id: string; cotizacion_id: string; version: number; estado: string; enlace: string | null; evidencia: string | null };
-type Evento = {id:string;cotizacion_id:string;action:string;actor:string;
+type CobroSpei = { importe: number; referencia: string; comprobante_id: string | null; adjunto_id: string | null;
+  rastreo: string | null; verificado_por: string | null; conciliado_at: string | null; instrucciones: string | null; envio: string | null };
+type Ingreso = { proveedor: string; referencia: string; importe: number; aplicado: number; created_at: string;
+  evidencia: { usuario?: string; rol?: string; evidencia?: string } };
+type AvisoPago = { evento_id: string; tipo: string; estado: string; motivo?: string | null; entrega?: string | null; error?: string | null };
+type Comprobante = { id: string; pedido_id: string; asset_id: string; estado: string; importe_declarado: number | null;
+  created_at: string; importe: number; referencia: string; cotizacion_id: string; conversation_id: string; version: number; cliente: string | null };
+type Pedido = { clip?: CobroClip | null; spei?: CobroSpei | null; id: string; cotizacion_id: string; version: number; estado: string; enlace: string | null; evidencia: string | null;
+  importeCobro?: number | null; ingresos?: Ingreso[]; avisosPago?: AvisoPago[] };
+type Evento = {id:string;cotizacion_id:string;action:string;actor:string;created_at?:string;
   data?:{version?:number;mensajeAvisoId?:string;motivo?:string;estado?:string};
   estado_outbox?:string;estado_mensaje?:string;referencia_proveedor?:string;error_envio?:string};
-type Datos = { clipDisponible?: boolean; productos: Producto[]; cotizaciones: Cotizacion[]; pedidos: Pedido[]; eventos: Evento[]; versiones: {version:number;snapshot:Snapshot}[] };
+type Datos = { clipDisponible?: boolean; productos: Producto[]; cotizaciones: Cotizacion[]; pedidos: Pedido[]; eventos: Evento[];
+  verificacion?: Comprobante[]; versiones: {version:number;snapshot:Snapshot}[] };
 const dinero = (n: number | null) => n === null ? "Pendiente" : new Intl.NumberFormat("es-MX",{style:"currency",currency:"MXN"}).format(n/100);
 const field = "w-full rounded-md border bg-background p-2 text-sm";
-export function ComercialPanel() {
+export function ComercialPanel({pedidoInicial}: {pedidoInicial?: string} = {}) {
   const [datos,setDatos] = useState<Datos>({productos:[],cotizaciones:[],pedidos:[],eventos:[],versiones:[]});
-  const [vista,setVista] = useState("Cotizaciones y aprobaciones");
+  const [vista,setVista] = useState(pedidoInicial ? "Contrataciones y pagos" : "Cotizaciones y aprobaciones");
   const [navegacion,navegar] = useReducer(navegarComercial,navegacionInicial);
   const [mensaje,setMensaje] = useState(""); const [busy,setBusy] = useState(false);
   const [editor,setEditor] = useState<Producto | null>(null);
@@ -52,10 +61,10 @@ export function ComercialPanel() {
   const limpiarSucio=(id:string)=>setSucios(prev=>{const siguiente=new Set(prev);siguiente.delete(id);return siguiente;});
   const reintentos = useRef(new Map<string,string>());
   const cargar = useCallback(async () => {
-    const r = await fetch("/api/comercial"); const d = await r.json();
+    const r = await fetch(pedidoInicial ? `/api/comercial?pedidoId=${encodeURIComponent(pedidoInicial)}` : "/api/comercial"); const d = await r.json();
     if (!r.ok) throw Error(d.error?.message ?? "Error de consulta");
     setDatos(prev=>({...d,cotizaciones:[...d.cotizaciones,...prev.cotizaciones.filter(q=>borradoresActuales.current[q.id]&&!d.cotizaciones.some((actual:Cotizacion)=>actual.id===q.id))]}));
-  },[]);
+  },[pedidoInicial]);
   useEffect(() => { cargar().catch(e => setMensaje(String(e.message))); },[cargar]);
   useEffect(()=>{let activo=true;fetch('/api/contacts?archived=true').then(r=>r.ok?r.json():null).then(d=>{if(activo&&Array.isArray(d?.contacts))setContactos(Object.fromEntries(d.contacts.filter((c:{id?:unknown;name?:unknown;phone?:unknown})=>typeof c.id==='string'&&((typeof c.name==='string'&&c.name.trim())||(typeof c.phone==='string'&&c.phone.trim()))).map((c:{id:string;name?:string;phone?:string})=>[c.id,c.name?.trim()||c.phone?.trim()||c.id])));}).catch(()=>{});return ()=>{activo=false;};},[]);
   useEffect(()=>{if(!sucios.size)return;const avisar=(e:BeforeUnloadEvent)=>{if(!salidaConfirmada.current){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',avisar);return ()=>window.removeEventListener('beforeunload',avisar);},[sucios]);
@@ -138,14 +147,25 @@ export function ComercialPanel() {
       </article>)}
       {detalle && navegacion.panel==='detalle' && <details className="min-w-0 break-words [overflow-wrap:anywhere] rounded-lg border p-3 sm:p-4" open><summary>Historial de versiones y decisiones</summary>{detalle.versiones.map(v=><div className="border-b py-2" key={v.version}><p>v{v.version}: {dinero(v.snapshot.unico)} + {dinero(v.snapshot.mensual)} mensual · {v.snapshot.condiciones}</p><ul>{v.snapshot.conceptos.map((c,i)=><li key={i}>{c.cantidad} × {c.producto.nombre} · {dinero(c.producto.unico)} · {c.producto.condiciones}</li>)}{(v.snapshot.pendientes??[]).map((p,i)=><li key={i}>{p.descripcion} · {p.solicitud} · {p.estado} · {dinero(p.unico)} · {p.condiciones}</li>)}</ul>{v.snapshot.promocion&&<p>Promoción de esta versión: {v.snapshot.promocion.nombre} −{dinero(v.snapshot.promocion.descuento)} · {v.snapshot.promocion.condiciones}</p>}</div>)}{detalle.eventos.map(e=><div key={e.id}><strong>{e.action} · {e.actor}</strong><p>{e.data && typeof e.data==='object' && 'motivo' in e.data ? String(e.data.motivo) : ''}</p></div>)}</details>}
     </section>
+    {vista === "Contrataciones y pagos" && <BandejaPago comprobantes={datos.verificacion ?? []} busy={busy} enviar={enviar} />}
     {vista === "Contrataciones y pagos" && !datos.pedidos.length && <p>No hay contrataciones registradas en la consulta actual.</p>}
     {vista === "Contrataciones y pagos" && datos.pedidos.map(p=>{
       const q=datos.cotizaciones.find(q=>q.id===p.cotizacion_id);
-      return <article key={p.id} className="min-w-0 space-y-3 break-words [overflow-wrap:anywhere] rounded-lg border p-3 sm:p-4"><h2 className="font-semibold">Pedido {p.id} · {p.estado}</h2><p>Cotización {p.cotizacion_id} · v{p.version}</p>
+      return <article key={p.id} id={`pedido-${p.id}`} className="min-w-0 space-y-3 break-words [overflow-wrap:anywhere] rounded-lg border p-3 sm:p-4"><h2 className="font-semibold">Pedido {p.spei?.referencia ?? p.id} · {p.estado}</h2><p>Cotización {p.cotizacion_id} · v{p.version}</p>
+        {p.importeCobro != null && <p>Saldo pendiente · {dinero(['pagado','cancelado'].includes(p.estado) ? 0 : p.importeCobro - (p.ingresos ?? []).reduce((s, i) => s + i.aplicado, 0))}</p>}
+        {!!p.ingresos?.length && <details><summary>Ingresos y excedentes</summary><ul>{p.ingresos.map(i => <li key={`${i.proveedor}:${i.referencia}`}>
+          {i.proveedor.toUpperCase()} · {dinero(i.importe)} recibido · {dinero(i.aplicado)} aplicado · {dinero(i.importe-i.aplicado)} excedente · {i.referencia} · {fechaClip(i.created_at)}
+          {i.evidencia.usuario && <span> · {i.evidencia.usuario} ({i.evidencia.rol}) · {i.evidencia.evidencia}</span>}
+        </li>)}</ul></details>}
+        {!!p.avisosPago?.length && <details><summary>Avisos de pago</summary><ul>{p.avisosPago.map((a,n) => <li key={`${a.evento_id}:${n}`}>
+          {a.tipo} · {a.entrega === 'delivered' || a.entrega === 'read' ? 'Entregado' : envioClip[a.estado] ?? a.estado}
+          {(a.motivo || a.error) && ` · ${a.motivo ?? a.error}`}
+        </li>)}</ul></details>}
         {p.enlace && <a className="underline" href={p.enlace} rel="noreferrer" target="_blank">Enlace de cobro autorizado</a>}
         {p.evidencia && <p>Evidencia: {p.evidencia}</p>}
         {p.clip && <div className="space-y-1 rounded-md border px-3 py-2 text-sm">
           <p className="font-medium">Clip · {estadoClip[p.clip.estado]} · {dinero(p.clip.importe)} {p.clip.moneda}</p>
+          {p.clip.metodo_solicitado && <p>Método elegido · {p.clip.metodo_solicitado === "oxxo" ? "Efectivo en OXXO" : "Tarjeta"}</p>}
           {p.clip.incidencia && <p>{incidenciaClip[p.clip.incidencia]}</p>}
           {p.clip.envio && <p>WhatsApp · {envioClip[p.clip.envio]}</p>}
           {p.clip.metodo && <p>Medio de pago · {p.clip.metodo === "CASH" ? "Efectivo" : "Tarjeta"}</p>}
@@ -156,14 +176,104 @@ export function ComercialPanel() {
           {q && datos.clipDisponible && <Button variant="outline" disabled={busy} onClick={() => enviar({
             action: "clip_estado", conversationId: q.conversation_id, cotizacionId: q.id,
           })}>Actualizar estado de Clip</Button>}
+          <details><summary>Historial de Clip</summary><ul>{datos.eventos.filter(evento =>
+            evento.cotizacion_id === p.cotizacion_id && evento.action.startsWith("clip_")).map(evento => <li key={evento.id}>
+              {({clip_reserva:"Cobro reservado",clip_creacion:"Resultado de creación",clip_envio:"Envío registrado",
+                clip_verificacion:"Verificación de Clip",clip_diferencia:"Diferencia por revisar"} as Record<string,string>)[evento.action] ?? "Evento de Clip"}
+              {evento.data?.motivo && ` · ${evento.data.motivo.replaceAll("_", " ")}`}
+              {evento.created_at && ` · ${fechaClip(evento.created_at)}`}
+            </li>)}</ul></details>
         </div>}
-        {q && (!p.clip || p.clip.estado === "creacion_rechazada") && !["pagado","cancelado"].includes(p.estado) && <form className="space-y-2" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);enviar({action:"pago",conversationId:q.conversation_id,cotizacionId:q.id,version:q.version,estado:f.get("estado"),...(f.get("enlace")?{enlace:f.get("enlace")} : {}),...(f.get("evidencia")?{evidencia:f.get("evidencia")} : {})});}}>
+        {q && p.spei && <DetalleSpei pedido={p} cotizacion={q} busy={busy} enviar={enviar}
+          comprobantes={(datos.verificacion ?? []).filter(r => r.pedido_id === p.id)}
+          historial={datos.eventos.filter(evento => evento.cotizacion_id === q.id && evento.action.startsWith("spei_"))}/>}
+        {q && !p.spei && (!p.clip || p.clip.estado === "creacion_rechazada") && !["pagado","cancelado"].includes(p.estado) && <form className="space-y-2" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);enviar({action:"pago",conversationId:q.conversation_id,cotizacionId:q.id,version:q.version,estado:f.get("estado"),...(f.get("enlace")?{enlace:f.get("enlace")} : {}),...(f.get("evidencia")?{evidencia:f.get("evidencia")} : {})});}}>
           <label className="block">Estado de pago<select name="estado" defaultValue={p.estado} className={field}><option value="pendiente">Pendiente de pago</option><option value="en_verificacion">Pago en verificación</option><option value="pagado">Pagado</option><option value="cancelado">Cancelado</option></select></label>
           <label className="block">Enlace HTTPS aprobado<Input name="enlace" type="url" defaultValue={p.enlace??""}/></label><label className="block">Evidencia revisada (referencia)<Input name="evidencia" defaultValue={p.evidencia??""}/></label><Button disabled={busy}>Guardar cobro</Button>
         </form>}
       </article>;
     })}
   </main>;
+}
+function BandejaPago({ comprobantes, busy, enviar }: { comprobantes: Comprobante[]; busy: boolean;
+  enviar: (cmd: Record<string, unknown>) => Promise<boolean> }) {
+  const pendientes = comprobantes.filter(c => c.estado !== 'conciliado');
+  const estado: Record<string,string> = { recibido: 'Comprobante recibido', en_revision: 'En verificación', incidencia: 'Incidencia' };
+  return <section className="min-w-0 space-y-3 rounded-lg border p-3 sm:p-4">
+    <h2 className="font-semibold">Pagos por verificar ({pendientes.length})</h2>
+    {!pendientes.length && <p>Sin comprobantes pendientes en esta vista.</p>}
+    {pendientes.map(c => <article key={c.id} className="space-y-1 break-words rounded-md border p-3 text-sm">
+      <p className="font-medium">{c.cliente ?? 'Cliente'} · SPEI BBVA · {c.referencia}</p>
+      <p>{fechaClip(c.created_at)} · {estado[c.estado]}</p>
+      <p>Esperado {dinero(c.importe)} · Declarado {c.importe_declarado === null ? 'Sin importe identificado' : dinero(c.importe_declarado)}</p>
+      <div className="flex flex-wrap items-center gap-3">
+        <a className="underline" href={`/api/media/${encodeURIComponent(c.asset_id)}`} target="_blank" rel="noreferrer">Revisar documento</a>
+        <a className="underline" href={`#pedido-${c.pedido_id}`}>Abrir expediente</a>
+        {c.estado !== 'en_revision' && <Button variant="outline" disabled={busy} onClick={() => enviar({ action: 'spei_revision',
+          conversationId: c.conversation_id, cotizacionId: c.cotizacion_id, version: c.version, comprobanteId: c.id })}>Marcar en revisión</Button>}
+      </div>
+    </article>)}
+  </section>;
+}
+
+function DetalleSpei({ pedido, cotizacion, busy, enviar, historial, comprobantes }: { pedido: Pedido; cotizacion: Cotizacion;
+  busy: boolean; enviar: (cmd: Record<string, unknown>) => Promise<boolean>; historial: Evento[]; comprobantes: Comprobante[] }) {
+  const spei = pedido.spei!;
+  const referencia = { conversationId: cotizacion.conversation_id, cotizacionId: cotizacion.id, version: pedido.version };
+  return <div className="space-y-2 rounded-md border p-3 text-sm">
+    <p className="font-medium">SPEI · BBVA México · {dinero(spei.importe)}</p>
+    <p>Concepto {spei.referencia} · {spei.conciliado_at ? "Depósito conciliado" : "Conciliación pendiente"}</p>
+    {spei.envio && <p>WhatsApp · {envioClip[spei.envio]}</p>}
+    {spei.instrucciones && <details><summary>Instrucciones de transferencia</summary><p className="whitespace-pre-wrap">{spei.instrucciones}</p></details>}
+    {spei.adjunto_id && <a href={`/api/media/${encodeURIComponent(spei.adjunto_id)}`} className="underline" target="_blank" rel="noreferrer">Comprobante recibido</a>}
+    {spei.conciliado_at && <p>Verificado por {spei.verificado_por} · {fechaClip(spei.conciliado_at)} · Rastreo {spei.rastreo}</p>}
+    <details><summary>Historial de transferencia</summary><ul>{historial.map(evento => <li key={evento.id}>
+      {evento.action === "spei_instrucciones" ? "Instrucciones registradas" : evento.action === "spei_confirmar" ? "Depósito verificado" :
+        evento.action === "spei_comprobante" ? "Comprobante asociado" : `Incidencia · ${evento.data?.motivo?.replaceAll("_", " ")}`}
+      {evento.action !== "spei_instrucciones" && ` · ${evento.actor}`}
+      {evento.created_at && ` · ${fechaClip(evento.created_at)}`}
+    </li>)}</ul></details>
+    <form className="space-y-2" onSubmit={e => {
+      e.preventDefault(); const datos = new FormData(e.currentTarget);
+      void enviar({ action: "spei_comprobante", ...referencia, mensajeId: datos.get("mensajeId") });
+    }}>
+      <label className="block">ID del mensaje con el comprobante<Input name="mensajeId" required /></label>
+      <Button disabled={busy} variant="outline">Asociar comprobante</Button>
+    </form>
+    {pedido.estado !== "cancelado" && <form className="space-y-2" onSubmit={e => {
+      e.preventDefault(); const datos = new FormData(e.currentTarget);
+      void enviar({ action: "spei_confirmar", ...referencia, ...(datos.get("rastreo") && { rastreo: datos.get("rastreo") }),
+        operacionBanco: datos.get("operacionBanco"),
+        importe: mxnACentavos(String(datos.get("importe"))), verificadoEnBBVA: datos.get("verificado") === "on",
+        evidenciaBanco: datos.get("evidenciaBanco"), ...(datos.get("comprobanteId") && { comprobanteId: datos.get("comprobanteId") }) });
+    }}>
+      <label className="block">Clave de rastreo del depósito<Input name="rastreo" pattern="[A-Za-z0-9\-]{6,40}" /></label>
+      <label className="block">ID de operación BBVA<Input name="operacionBanco" required pattern="[A-Za-z0-9\-]{6,40}" /></label>
+      <label className="block">Importe abonado en MXN<Input name="importe" type="number" step="0.01" min="0.01" max="1000000" required /></label>
+      <label className="block">Referencia de verificación bancaria<Input name="evidenciaBanco" required minLength={5} maxLength={300} /></label>
+      <label className="block">Comprobante relacionado<select name="comprobanteId" className={field}><option value="">Sin comprobante relacionado</option>
+        {comprobantes.map(c => <option key={c.id} value={c.id}>{fechaClip(c.created_at)} · {c.estado}</option>)}</select></label>
+      <label className="block"><input type="checkbox" name="verificado" required /> Verifiqué el abono en BBVA</label>
+      <Button disabled={busy}>Confirmar depósito</Button>
+    </form>}
+    <form className="space-y-2" onSubmit={e => {
+      e.preventDefault(); const datos = new FormData(e.currentTarget);
+      const importe = String(datos.get("importe")); const rastreo = datos.get("rastreo");
+      void enviar({ action: "spei_incidencia", ...referencia, motivo: datos.get("motivo"),
+        ...(importe && { importe: mxnACentavos(importe) }), ...(rastreo && { rastreo }),
+        ...(datos.get("comprobanteId") && { comprobanteId: datos.get("comprobanteId") }) });
+    }}>
+      <label className="block">Incidencia<select name="motivo" className={field}>
+        <option value="importe_incorrecto">Importe incorrecto</option><option value="pago_duplicado">Pago duplicado</option>
+        <option value="conciliacion_pendiente">Conciliación pendiente</option><option value="comprobante_insuficiente">Comprobante insuficiente</option>
+      </select></label>
+      <label className="block">Importe en MXN<Input name="importe" type="number" step="0.01" min="0" max="1000000" /></label>
+      <label className="block">Clave de rastreo asociada<Input name="rastreo" pattern="[A-Za-z0-9\-]{6,40}" /></label>
+      <label className="block">Comprobante relacionado<select name="comprobanteId" className={field}><option value="">Sin comprobante relacionado</option>
+        {comprobantes.map(c => <option key={c.id} value={c.id}>{fechaClip(c.created_at)} · {c.estado}</option>)}</select></label>
+      <Button disabled={busy} variant="outline">Registrar incidencia</Button>
+    </form>
+  </div>;
 }
 function CatalogoEditor({producto:p,busy,cerrar,guardar}:{producto:Producto;busy:boolean;cerrar:()=>void;guardar:(p:Producto)=>void}) {
   return <form className="space-y-3 rounded-lg border p-4" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);try{guardar({...p,id:String(f.get("id")),nombre:String(f.get("nombre")),descripcion:String(f.get("descripcion")),tipo:f.get("tipo") as Producto["tipo"],caracteristicas:String(f.get("caracteristicas")).split("\n").filter(Boolean),exclusiones:String(f.get("exclusiones")).split("\n").filter(Boolean),condiciones:String(f.get("condiciones")),unico:f.get("unico")===""?null:mxnACentavos(String(f.get("unico"))),mensual:f.get("mensual")===""?null:mxnACentavos(String(f.get("mensual"))),precioEstado:f.get("precioEstado") as Producto["precioEstado"],compatibles:String(f.get("compatibles")).split(",").map(s=>s.trim()).filter(Boolean),limites:JSON.parse(String(f.get("limites"))),activo:f.get("activo")==="on"});}catch{e.currentTarget.reportValidity();}}}>

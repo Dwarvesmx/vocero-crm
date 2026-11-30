@@ -44,7 +44,9 @@ try{
   if(count.n!==journal.entries.length||sentinel.name!=="Registro previo sintético")throw Error("Migración no conserva base");
   console.log(`Última migración aplicada y reejecutada; journal ${count.n}, fila previa conservada.`);
  }finally{await sql.end();}
- if(process.argv.includes("--inc01-diagnostico")){
+ if(process.argv.includes("--moto-refs")){
+  ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","MOTO-01 consulta solo versiones"],local);
+ } else if(process.argv.includes("--inc01-diagnostico")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","Diagnóstico focalizado INC-01"],local);
  } else if(process.argv.includes("--inc01")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","INC-01"],local);

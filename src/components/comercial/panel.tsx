@@ -5,12 +5,13 @@ import { Input } from "@/components/ui/input";
 import {navegarComercial,navegacionInicial} from './navegacion-comercial';
 import { previsualizarCatalogo } from "@/server/comercial/catalogo-preview";
 import { PropuestaEditor } from './propuesta-editor';
-import {mxnACentavos,centavosAMxn} from '@/lib/mxn';
+import {mxnACentavos} from '@/lib/mxn';
 import { urlDeConversacion } from "@/lib/avisos-sistema";
 import type { Comando, Producto, Propuesta, Snapshot } from "@/server/comercial/contracts";
-import { familias } from "@/server/comercial/contracts";
+import { CatalogoEditor, ResumenFicha, importeFicha } from "./catalogo-editor";
+import { CatalogoLista, EtiquetaEstado, textoBusqueda, type RevisionFicha } from "./catalogo-lista";
 
-type Cotizacion = { id: string; folio?: string; conversation_id: string; contact_id: string; version: number; estado: string; snapshot: Snapshot; consentimiento?: {registrado:boolean}; aviso?: {estado:string} | null };
+type Cotizacion = { id: string; folio?: string; conversation_id: string; contact_id: string; version: number; estado: string; created_at?: string; snapshot: Snapshot; consentimiento?: {registrado:boolean}; aviso?: {estado:string} | null };
 type CobroClip = {
   clip_id: string | null; importe: number; moneda: string; estado: string; url: string | null;
   metodo: string | null; metodo_solicitado?: "tarjeta" | "oxxo" | null; recibo: string | null; incidencia: string | null; envio: string | null;
@@ -39,7 +40,7 @@ type Evento = {id:string;cotizacion_id:string;action:string;actor:string;created
   data?:{version?:number;mensajeAvisoId?:string;motivo?:string;estado?:string};
   estado_outbox?:string;estado_mensaje?:string;referencia_proveedor?:string;error_envio?:string};
 type Datos = { clipDisponible?: boolean; productos: Producto[]; cotizaciones: Cotizacion[]; pedidos: Pedido[]; eventos: Evento[];
-  fichas?: {producto_id:string; revision:number; data:Producto; publicada_at:string|null}[];
+  fichas?: RevisionFicha[];
   verificacion?: Comprobante[]; versiones: {version:number;snapshot:Snapshot}[] };
 const dinero = (n: number | null) => n === null ? "Pendiente" : new Intl.NumberFormat("es-MX",{style:"currency",currency:"MXN"}).format(n/100);
 const field = "w-full rounded-md border bg-background p-2 text-sm";
@@ -51,10 +52,14 @@ export function ComercialPanel({pedidoInicial}: {pedidoInicial?: string} = {}) {
   const [editor,setEditor] = useState<Producto | null>(null);
   const [previaCatalogo,setPreviaCatalogo] = useState<Producto[] | null>(null);
   const [confirmarCatalogo,setConfirmarCatalogo] = useState(false);
+  const [publicarFicha,setPublicarFicha] = useState<RevisionFicha | null>(null);
   const [detalle,setDetalle] = useState<Datos | null>(null);
   const [contactos,setContactos] = useState<Record<string,string>>({});
   const [creacionVersion,setCreacionVersion] = useState(0);
   const [busqueda,setBusqueda] = useState('');
+  const [estadoCotizacion,setEstadoCotizacion] = useState('');
+  const [buscarPago,setBuscarPago] = useState('');
+  const [estadoPago,setEstadoPago] = useState('');
   const [sucios,setSucios] = useState<Set<string>>(()=>new Set());
   const salidaConfirmada=useRef(false);
   const borradoresActuales=useRef(navegacion.borradores);
@@ -84,14 +89,34 @@ export function ComercialPanel({pedidoInicial}: {pedidoInicial?: string} = {}) {
     finally {setBusy(false);}
   }
   const enviar = (cmd: Record<string,unknown>) => ejecutar(cmd as Omit<Comando,"requestKey">);
-  return <main className="mx-auto h-full min-w-0 w-full max-w-6xl space-y-4 overflow-y-auto p-3 sm:p-5 [overflow-wrap:anywhere]">
+  const revisiones = datos.fichas ?? [];
+  const estadosCotizacion: Record<string,string> = { pendiente: "Pendiente de aprobación", aprobada: "Aprobada", aceptada: "Aceptada", rechazada: "Rechazada" };
+  const estadosPago: Record<string,string> = { pendiente: "Pendiente de pago", en_verificacion: "Pago en verificación", pagado: "Pago confirmado", cancelado: "Cancelado" };
+  const proyecto = (q: Cotizacion) => q.snapshot.especial || q.snapshot.conceptos.map(c => c.producto.nombre).join(" · ") || "Propuesta comercial";
+  const coincideCotizacion = (q: Cotizacion) => (!estadoCotizacion || q.estado === estadoCotizacion) &&
+    textoBusqueda([q.id, q.folio, contactos[q.contact_id], proyecto(q)].join(" ")).includes(textoBusqueda(busqueda));
+  const pagos = datos.pedidos.filter(p => {
+    const q = datos.cotizaciones.find(q => q.id === p.cotizacion_id);
+    return (!estadoPago || p.estado === estadoPago) &&
+      textoBusqueda([p.id, p.cotizacion_id, p.spei?.referencia, q?.folio, q && contactos[q.contact_id], q && proyecto(q)].join(" ")).includes(textoBusqueda(buscarPago));
+  });
+  const cerrarEditor = () => { setEditor(null); limpiarSucio('ficha'); };
+  const cambiarVista = (v: string) => {
+    if (v !== vista && editor && sucios.has('ficha') && !window.confirm('¿Salir de la ficha y descartar sus cambios?')) return;
+    if (v !== vista && editor) cerrarEditor();
+    setVista(v);
+    setDetalle(null);
+  };
+  return <section aria-label="Panel comercial" className="mx-auto h-full min-w-0 w-full max-w-6xl space-y-4 overflow-y-auto p-3 sm:p-5 [overflow-wrap:anywhere]">
     <h1 className="text-2xl font-semibold">Comercial</h1>
-    <p className="text-sm text-muted-foreground">Cotiza con alcance y condiciones autorizados. Aceptar una propuesta no confirma el pago.</p>
-    <nav className="flex flex-wrap gap-2" aria-label="Vistas comerciales">{["Catálogo y extras","Cotizaciones y aprobaciones","Contrataciones y pagos"].map(v => <Button key={v} variant={vista===v?"default":"outline"} disabled={busy} className="min-h-11 h-auto max-w-full whitespace-normal px-4 py-2" onClick={()=>{setVista(v);setDetalle(null);}}>{v}</Button>)}</nav>
-    <p role="status" className="text-sm">{mensaje}</p>
+    <nav className="grid grid-cols-3 gap-1 rounded-xl border bg-card p-1 sm:flex sm:gap-2" aria-label="Vistas comerciales">{["Catálogo y extras","Cotizaciones y aprobaciones","Contrataciones y pagos"].map(v => <Button key={v} variant={vista===v?"default":"outline"} disabled={busy} className="min-h-11 h-auto min-w-0 whitespace-normal px-1 py-2 text-xs sm:px-4 sm:text-sm" aria-current={vista===v?"page":undefined} onClick={()=>cambiarVista(v)}>{v}</Button>)}</nav>
+    <p role="status" className={mensaje ? "text-sm" : "sr-only"}>{mensaje}</p>
     {vista === "Catálogo y extras" && <>
-      <div className="flex flex-wrap gap-2"><Button className="min-h-11" disabled={busy} onClick={()=>enviar({action:"sembrar"})}>Cargar catálogo V3</Button><Button variant="outline" onClick={()=>setEditor({id:"",nombre:"",descripcion:"",tipo:"producto",caracteristicas:[],exclusiones:[],unico:null,mensual:0,precioEstado:"pendiente",limites:{},compatibles:[],activo:true,condiciones:""})}>Nuevo concepto</Button></div>
-      <div className="space-y-2 rounded-md border p-3">
+      {!editor && <CatalogoLista productos={datos.productos} revisiones={revisiones} busy={busy} editar={setEditor}
+        nuevo={()=>setEditor({id:"",nombre:"",descripcion:"",tipo:"producto",caracteristicas:[],exclusiones:[],unico:null,mensual:null,precioEstado:"pendiente",limites:{},compatibles:[],activo:true,condiciones:""})} />}
+      {!editor && <details className="space-y-2 rounded-md border p-3">
+        <summary className="cursor-pointer text-sm text-muted-foreground">Herramientas de mantenimiento del catálogo</summary>
+        <Button variant="outline" className="min-h-11" disabled={busy} onClick={()=>{if(window.confirm("¿Cargar los conceptos iniciales del catálogo?")) enviar({action:"sembrar"});}}>Cargar catálogo V3</Button>
         <Button variant="outline" disabled={busy} onClick={()=>{setPreviaCatalogo(structuredClone(datos.productos));setConfirmarCatalogo(false);}}>Revisar actualización del catálogo</Button>
         {previaCatalogo && <div className="space-y-3">
           <p>Vista previa: se aplican solo fichas sin conflictos. Si un campo fue editado, se conserva la ficha completa.</p>
@@ -103,17 +128,29 @@ export function ComercialPanel({pedidoInicial}: {pedidoInicial?: string} = {}) {
           <label className="flex gap-2"><input type="checkbox" checked={confirmarCatalogo} onChange={e=>setConfirmarCatalogo(e.target.checked)}/>Confirmo aplicar los cambios propuestos después de revisar la vista previa.</label>
           <Button disabled={busy||!confirmarCatalogo} onClick={async()=>{if(await enviar({action:'conciliar_catalogo',esperado:previaCatalogo,confirmar:true})){setPreviaCatalogo(null);setConfirmarCatalogo(false);}}}>Aplicar cambios revisados</Button>
         </div>}
-      </div>
-      <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr><th>Concepto</th><th>Único MXN</th><th>Mensual MXN</th><th>Precio</th><th>Estado</th><th>Acción</th></tr></thead><tbody>{datos.productos.map(p=><tr className="border-b" key={p.id}><td className="p-2">{p.nombre}<small className="block">{p.tipo}</small></td><td>{dinero(p.unico)}</td><td>{dinero(p.mensual)}</td><td>{p.precioEstado}</td><td>{p.activo?"Activo":"Inactivo"}</td><td><Button variant="outline" onClick={()=>setEditor(p)}>Editar {p.id}</Button></td></tr>)}</tbody></table></div>
-      <details className="rounded-lg border p-3" open><summary>Revisiones de fichas comerciales</summary>
-        {(datos.fichas ?? []).map(f => <div key={`${f.producto_id}:${f.revision}`} className="flex flex-wrap items-center gap-2 py-2">
-          <span>{f.data.nombre} · v{f.revision} · {f.publicada_at ? "Publicada" : "Borrador"}</span>
-          {!f.publicada_at && <><Button variant="outline" onClick={()=>setEditor(f.data)}>Revisar ficha</Button>
-            {!(datos.fichas ?? []).some(r => r.producto_id === f.producto_id && r.revision > f.revision) &&
-              <Button disabled={busy} onClick={()=>enviar({action:"ficha_publicar",productoId:f.producto_id,revision:f.revision})}>Aprobar y publicar v{f.revision}</Button>}</>}
+      </details>}
+      {!editor && <details className="rounded-xl border bg-card p-3">
+        <summary className="cursor-pointer font-medium">Revisiones de fichas comerciales</summary>
+        {revisiones.map(f => <div key={`${f.producto_id}:${f.revision}`} className="mt-2 space-y-3 rounded-md border p-3">
+          <div className="flex flex-wrap items-center gap-2"><span className="min-w-0 flex-1 break-words text-sm">{f.data.nombre} · v{f.revision} · {f.publicada_at ? "Publicada" : "Borrador"}</span>
+          {!f.publicada_at && <><Button variant="outline" className="min-h-11" onClick={()=>{setPublicarFicha(null);setEditor(f.data);}}>Revisar ficha</Button>
+            {!revisiones.some(r => r.producto_id === f.producto_id && r.revision > f.revision) &&
+              <Button className="min-h-11" disabled={busy} onClick={()=>setPublicarFicha(f)}>Aprobar y publicar v{f.revision}</Button>}</>}
+          </div>
+          {publicarFicha?.producto_id === f.producto_id && publicarFicha.revision === f.revision && <section className="space-y-3 border-t pt-3" aria-label="Confirmar publicación">
+            <ResumenFicha producto={f.data}/>
+            <p className="text-sm text-muted-foreground">Versión vigente: {datos.productos.find(p => p.id === f.producto_id)?.ficha?.version ?? "sin ficha publicada"}. Lukas usará la revisión v{f.revision} al publicarla.</p>
+            <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={()=>setPublicarFicha(null)}>Cancelar</Button>
+              <Button disabled={busy} onClick={async()=>{if(await enviar({action:"ficha_publicar",productoId:f.producto_id,revision:f.revision}))setPublicarFicha(null);}}>Confirmar publicación</Button></div>
+          </section>}
         </div>)}
-      </details>
-      {editor && <CatalogoEditor key={JSON.stringify(editor)} producto={editor} busy={busy} cerrar={()=>setEditor(null)} guardar={async producto=>{if(await enviar({action:"ficha_borrador",producto}))setEditor(null);}} />}
+      </details>}
+      {editor && <CatalogoEditor key={editor.id || "nueva"} producto={editor} productos={datos.productos}
+        codigos={[...datos.productos.map(p => p.id), ...revisiones.map(r => r.producto_id)]}
+        revision={revisiones.find(r=>r.producto_id===editor.id && r.data===editor && !r.publicada_at)?.revision}
+        versionVigente={datos.productos.find(p=>p.id===editor.id)?.ficha?.version}
+        busy={busy} cerrar={cerrarEditor} marcarSucio={()=>marcarSucio('ficha')}
+        guardar={async producto=>{if(await enviar({action:"ficha_borrador",producto}))cerrarEditor();}} />}
     </>}
     <section hidden={vista !== "Cotizaciones y aprobaciones"} className="min-w-0 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-semibold">Cotizaciones</h2>
@@ -121,10 +158,27 @@ export function ComercialPanel({pedidoInicial}: {pedidoInicial?: string} = {}) {
       </div>
       <p hidden={!sucios.size} className="text-sm text-muted-foreground">Los borradores se conservan mientras permanezcas en Comercial. Guarda la revisión antes de salir.</p>
       <div hidden={navegacion.panel!=='nueva'} className="min-w-0" onChangeCapture={()=>marcarSucio('nueva')} onClickCapture={e=>{if(e.target instanceof Element&&e.target.closest('button[type="button"]'))marcarSucio('nueva');}}><Preparar key={creacionVersion} productos={datos.productos} busy={busy} resultado={mensaje} guardar={async p=>{if(await enviar({action:"preparar",...p})){setCreacionVersion(v=>v+1);limpiarSucio('nueva');navegar({tipo:'lista'});}}} /></div>
-      {navegacion.panel!=='nueva'&&navegacion.panel!=='editar'&&<label className="block">Buscar cotización o contacto<Input type="search" value={busqueda} onChange={e=>setBusqueda(e.target.value)} placeholder="Referencia o nombre"/></label>}
+      {navegacion.panel==='lista' && <div className="grid gap-2 rounded-xl border bg-card p-3 sm:grid-cols-2">
+        <label className="block text-sm">Buscar por folio, cliente o proyecto<Input className="mt-1 h-11" type="search" value={busqueda} onChange={e=>setBusqueda(e.target.value)} placeholder="Referencia, nombre o servicio"/></label>
+        <label className="block text-sm">Estado de la cotización<select className={`${field} mt-1 h-11`} value={estadoCotizacion} onChange={e=>setEstadoCotizacion(e.target.value)}>
+          <option value="">Todos los estados</option>{Object.entries(estadosCotizacion).map(([v,n])=><option key={v} value={v}>{n}</option>)}</select></label>
+      </div>}
+      {datos.cotizaciones.length>0 && navegacion.panel==='lista' && !datos.cotizaciones.some(coincideCotizacion) && <p>No hay cotizaciones que coincidan.</p>}
       {datos.cotizaciones.length===0 && navegacion.panel!=='nueva' && <p>No hay cotizaciones todavía.</p>}
-      {datos.cotizaciones.map(q=><article hidden={navegacion.panel==='nueva'||(navegacion.panel==='editar'&&navegacion.seleccion!==q.id)||(navegacion.panel!=='editar'&&!!busqueda.trim()&&!`${q.id} ${q.contact_id} ${contactos[q.contact_id]??''}`.toLocaleLowerCase().includes(busqueda.trim().toLocaleLowerCase()))} className="min-w-0 space-y-3 rounded-lg border p-3 sm:p-4" key={q.id}>
-        <div className="flex min-w-0 flex-wrap items-start justify-between gap-2"><div className="min-w-0"><h3 className="break-all font-semibold">Cotización {q.folio??q.id.slice(0,8)} · v{q.version} · {q.estado}</h3><p className="break-all text-sm text-muted-foreground">Contacto: {contactos[q.contact_id]??q.contact_id}</p></div><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" className="min-h-11" disabled={busy} aria-label={`Abrir cotización ${q.folio??q.id.slice(0,8)}`} aria-expanded={navegacion.seleccion===q.id&&navegacion.panel==='detalle'} onClick={()=>{setDetalle(null);navegar({tipo:'ver',id:q.id});}}>Abrir</Button>{(q.estado!=='aceptada'||navegacion.borradores[q.id])&&<Button type="button" className="min-h-11" disabled={busy} aria-label={`Modificar cotización ${q.folio??q.id.slice(0,8)}`} aria-expanded={navegacion.seleccion===q.id&&navegacion.panel==='editar'} onClick={()=>navegar({tipo:'editar',id:q.id,version:q.version,snapshot:q.snapshot})}>{q.estado==='aceptada'?'Ver borrador':'Modificar propuesta'}</Button>}</div></div>
+      {datos.cotizaciones.map(q=><article hidden={navegacion.panel==='nueva'||(navegacion.panel==='editar'&&navegacion.seleccion!==q.id)||(navegacion.panel==='lista'&&!coincideCotizacion(q))} className="min-w-0 space-y-3 rounded-xl border bg-card p-3 sm:p-4" key={q.id}>
+        <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="text-xs font-medium text-primary">Folio {q.folio??q.id.slice(0,8)} · v{q.version}</p>
+            <h3 className="break-words font-semibold">{proyecto(q)}</h3>
+            <p className="break-words text-sm text-muted-foreground">{contactos[q.contact_id]??"Contacto registrado"}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="whitespace-nowrap font-semibold tabular-nums">{importeFicha(q.snapshot.unico)}</span>
+              {q.created_at && <span className="text-xs text-muted-foreground">{fechaClip(q.created_at)}</span>}
+              <EtiquetaEstado tono={q.estado==='pendiente'?'ambar':q.estado==='rechazada'?'neutro':'verde'}>{estadosCotizacion[q.estado]??q.estado}</EtiquetaEstado>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" className="min-h-11" disabled={busy} aria-label={`Abrir cotización ${q.folio??q.id.slice(0,8)}`} aria-expanded={navegacion.seleccion===q.id&&navegacion.panel==='detalle'} onClick={()=>{setDetalle(null);navegar({tipo:'ver',id:q.id});}}>Abrir</Button>{(q.estado!=='aceptada'||navegacion.borradores[q.id])&&<Button type="button" className="min-h-11" disabled={busy} aria-label={`Modificar cotización ${q.folio??q.id.slice(0,8)}`} aria-expanded={navegacion.seleccion===q.id&&navegacion.panel==='editar'} onClick={()=>navegar({tipo:'editar',id:q.id,version:q.version,snapshot:q.snapshot})}>{q.estado==='aceptada'?'Ver borrador':'Modificar propuesta'}</Button>}</div>
+        </div>
         <ResumenCotizacion snapshot={q.snapshot} estado={q.estado}/>
         <div hidden={!(navegacion.seleccion===q.id&&(navegacion.panel==='detalle'||navegacion.panel==='editar'))} className="min-w-0 space-y-3 break-words [overflow-wrap:anywhere] [&_button]:min-h-11 [&_button]:h-auto [&_button]:max-w-full [&_button]:whitespace-normal [&_input]:min-w-0 [&_select]:min-w-0 [&_textarea]:min-w-0">
         <div hidden={navegacion.panel==='editar'} className="space-y-3">
@@ -157,11 +211,27 @@ export function ComercialPanel({pedidoInicial}: {pedidoInicial?: string} = {}) {
       </article>)}
       {detalle && navegacion.panel==='detalle' && <details className="min-w-0 break-words [overflow-wrap:anywhere] rounded-lg border p-3 sm:p-4" open><summary>Historial de versiones y decisiones</summary>{detalle.versiones.map(v=><div className="border-b py-2" key={v.version}><p>v{v.version}: {dinero(v.snapshot.unico)} + {dinero(v.snapshot.mensual)} mensual · {v.snapshot.condiciones}</p><ul>{v.snapshot.conceptos.map((c,i)=><li key={i}>{c.cantidad} × {c.producto.nombre} · {dinero(c.producto.unico)} · {c.producto.condiciones}</li>)}{(v.snapshot.pendientes??[]).map((p,i)=><li key={i}>{p.descripcion} · {p.solicitud} · {p.estado} · {dinero(p.unico)} · {p.condiciones}</li>)}</ul>{v.snapshot.promocion&&<p>Promoción de esta versión: {v.snapshot.promocion.nombre} −{dinero(v.snapshot.promocion.descuento)} · {v.snapshot.promocion.condiciones}</p>}</div>)}{detalle.eventos.map(e=><div key={e.id}><strong>{e.action} · {e.actor}</strong><p>{e.data && typeof e.data==='object' && 'motivo' in e.data ? String(e.data.motivo) : ''}</p></div>)}</details>}
     </section>
+    {vista === "Contrataciones y pagos" && <div className="grid gap-2 rounded-xl border bg-card p-3 sm:grid-cols-2">
+      <label className="block text-sm">Buscar contratación o pago<Input className="mt-1 h-11" type="search" value={buscarPago} onChange={e=>setBuscarPago(e.target.value)} placeholder="Folio, cliente o proyecto"/></label>
+      <label className="block text-sm">Estado del pago<select className={`${field} mt-1 h-11`} value={estadoPago} onChange={e=>setEstadoPago(e.target.value)}>
+        <option value="">Todos los estados</option>{Object.entries(estadosPago).map(([v,n])=><option value={v} key={v}>{n}</option>)}</select></label>
+    </div>}
     {vista === "Contrataciones y pagos" && <BandejaPago comprobantes={datos.verificacion ?? []} busy={busy} enviar={enviar} />}
-    {vista === "Contrataciones y pagos" && !datos.pedidos.length && <p>No hay contrataciones registradas en la consulta actual.</p>}
-    {vista === "Contrataciones y pagos" && datos.pedidos.map(p=>{
+    {vista === "Contrataciones y pagos" && !pagos.length && <p>No hay contrataciones que coincidan.</p>}
+    {vista === "Contrataciones y pagos" && pagos.map(p=>{
       const q=datos.cotizaciones.find(q=>q.id===p.cotizacion_id);
-      return <article key={p.id} id={`pedido-${p.id}`} className="min-w-0 space-y-3 break-words [overflow-wrap:anywhere] rounded-lg border p-3 sm:p-4"><h2 className="font-semibold">Pedido {p.spei?.referencia ?? p.id} · {p.estado}</h2><p>Cotización {p.cotizacion_id} · v{p.version}</p>
+      return <article key={p.id} id={`pedido-${p.id}`} className="min-w-0 space-y-3 break-words [overflow-wrap:anywhere] rounded-xl border bg-card p-3 sm:p-4">
+        <div className="space-y-1">
+          <p className="text-xs font-medium text-primary">Folio {q?.folio??p.cotizacion_id.slice(0,8)} · v{p.version}</p>
+          <h2 className="font-semibold">{q ? proyecto(q) : "Contratación registrada"}</h2>
+          {q && <p className="text-sm text-muted-foreground">{contactos[q.contact_id]??"Contacto registrado"}</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="whitespace-nowrap font-semibold tabular-nums">{importeFicha(p.importeCobro ?? q?.snapshot.unico ?? null)}</span>
+            {p.estado!=="cancelado" && <EtiquetaEstado>Contratada</EtiquetaEstado>}
+            <EtiquetaEstado tono={p.estado==="pagado"?"verde":p.estado==="cancelado"?"neutro":"ambar"}>{estadosPago[p.estado]??p.estado}</EtiquetaEstado>
+            <span className="text-xs text-muted-foreground">{p.clip && p.spei ? "Clip y SPEI" : p.clip ? "Clip" : p.spei ? "SPEI" : "Método sin registrar"}</span>
+          </div>
+        </div>
         {p.importeCobro != null && <p>Saldo pendiente · {dinero(['pagado','cancelado'].includes(p.estado) ? 0 : p.importeCobro - (p.ingresos ?? []).reduce((s, i) => s + i.aplicado, 0))}</p>}
         {!!p.ingresos?.length && <details><summary>Ingresos y excedentes</summary><ul>{p.ingresos.map(i => <li key={`${i.proveedor}:${i.referencia}`}>
           {i.proveedor.toUpperCase()} · {dinero(i.importe)} recibido · {dinero(i.aplicado)} aplicado · {dinero(i.importe-i.aplicado)} excedente · {i.referencia} · {fechaClip(i.created_at)}
@@ -203,7 +273,7 @@ export function ComercialPanel({pedidoInicial}: {pedidoInicial?: string} = {}) {
         </form>}
       </article>;
     })}
-  </main>;
+  </section>;
 }
 function BandejaPago({ comprobantes, busy, enviar }: { comprobantes: Comprobante[]; busy: boolean;
   enviar: (cmd: Record<string, unknown>) => Promise<boolean> }) {
@@ -284,59 +354,6 @@ function DetalleSpei({ pedido, cotizacion, busy, enviar, historial, comprobantes
       <Button disabled={busy} variant="outline">Registrar incidencia</Button>
     </form>
   </div>;
-}
-function CatalogoEditor({producto:p,busy,cerrar,guardar}:{producto:Producto;busy:boolean;cerrar:()=>void;guardar:(p:Producto & {ficha:NonNullable<Producto["ficha"]>})=>void}) {
-  const [error,setError] = useState("");
-  return <form className="space-y-3 rounded-lg border p-4" onSubmit={e=>{
-    e.preventDefault();
-    const f=new FormData(e.currentTarget);
-    const campo=(name:string)=>String(f.get(name) ?? "").trim();
-    const lista=(name:string,sep:string)=>campo(name).split(sep).map(s=>s.trim()).filter(Boolean);
-    const importe=(name:string)=>campo(name)===""?null:mxnACentavos(campo(name));
-    try{
-      const independiente = [importe("independiente"),importe("periodico")];
-      const tieneIndependiente = independiente.some(i=>i!==null);
-      if(tieneIndependiente && independiente.some(i=>i===null)) throw Error("Completa los dos importes independientes.");
-      const descuento=importe("descuento");
-      if([campo("promo"),campo("desde"),campo("hasta"),campo("condPromo")].some(Boolean) &&
-        !(descuento && campo("promo") && campo("desde") && campo("hasta") && campo("condPromo"))) throw Error("Completa todos los datos de la promoción.");
-      guardar({id:campo("id"),nombre:campo("nombre"),descripcion:campo("descripcion"),tipo:campo("tipo") as Producto["tipo"],
-        caracteristicas:lista("caracteristicas","\n"),exclusiones:lista("exclusiones","\n"),condiciones:campo("condiciones"),
-        unico:importe("unico"),mensual:importe("mensual"),precioEstado:campo("precioEstado") as Producto["precioEstado"],
-        compatibles:lista("compatibles",","),limites:JSON.parse(campo("limites")),activo:f.get("activo")==="on",
-        ficha:{familia:campo("familia") as typeof familias[number],incluyeIds:lista("incluye",","),
-          ...(tieneIndependiente && { independiente: {unico:independiente[0]!,mensual:independiente[1]!} }),
-          ...(descuento && { promocion:{nombre:campo("promo"),descuento,desde:new Date(campo("desde")+"Z").toISOString(),
-            hasta:new Date(campo("hasta")+"Z").toISOString(),condiciones:campo("condPromo")} })}});
-      setError("");
-    }catch(e){setError(e instanceof Error ? e.message : "Revisa los datos de la ficha.");}
-  }}>
-    <h2 className="font-semibold">Editar concepto</h2>
-    {([['id','Identificador'],['nombre','Nombre'],['descripcion','Descripción'],['caracteristicas','Características (una por línea)'],['exclusiones','Exclusiones (una por línea)'],['condiciones','Condiciones comerciales']] as const).map(([k,label])=><label className="block" key={k}>{label}<textarea required className={field} name={k} defaultValue={Array.isArray(p[k])?(p[k] as string[]).join("\n"):String(p[k])}/></label>)}
-    <label className="block">Tipo<select name="tipo" defaultValue={p.tipo} className={field}>{["producto","extra","especializacion"].map(v=><option key={v}>{v}</option>)}</select></label>
-    <label className="block">Precio único MXN (vacío: pendiente)<Input name="unico" type="number" min="0" step="0.01" defaultValue={centavosAMxn(p.unico)}/></label>
-    <label className="block">Mensualidad MXN (0: sin mensualidad)<Input name="mensual" type="number" min="0" step="0.01" defaultValue={centavosAMxn(p.mensual)}/></label>
-    <label className="block">Autorización de precio<select name="precioEstado" defaultValue={p.precioEstado} className={field}>{["pendiente","orientativo","aprobado"].map(v=><option key={v}>{v}</option>)}</select></label>
-    <label className="block">Límites por concepto (JSON)<Input name="limites" defaultValue={JSON.stringify(p.limites)} required/></label>
-    <label className="block">Compatible con identificadores (separados por coma)<Input name="compatibles" defaultValue={p.compatibles.join(",")}/></label>
-    <label className="block" htmlFor="ficha-familia">Familia</label>
-    <select id="ficha-familia" required name="familia" className={field} defaultValue={p.ficha?.familia ?? ""}>
-      <option value="">Seleccionar</option>
-      {familias.map(f=><option key={f} value={f}>{f.replaceAll("_"," ")}</option>)}
-    </select>
-    <label className="block">Servicios incluidos en la combinación (identificadores)<Input name="incluye" defaultValue={p.ficha?.incluyeIds.join(",")}/></label>
-    <label className="block">Precio independiente MXN<Input type="number" name="independiente" min="0" step="0.01" defaultValue={centavosAMxn(p.ficha?.independiente?.unico ?? null)}/></label>
-    <label className="block">Mensualidad independiente MXN<Input type="number" name="periodico" min="0" step="0.01" defaultValue={centavosAMxn(p.ficha?.independiente?.mensual ?? null)}/></label>
-    <details open={Boolean(p.ficha?.promocion)}><summary>Promoción con vigencia</summary>
-      <label className="block">Nombre<Input name="promo" defaultValue={p.ficha?.promocion?.nombre}/></label>
-      <label className="block">Descuento MXN<Input type="number" name="descuento" min="0.01" step="0.01" defaultValue={centavosAMxn(p.ficha?.promocion?.descuento ?? null)}/></label>
-      <label className="block">Inicio UTC<Input type="datetime-local" name="desde" defaultValue={p.ficha?.promocion?.desde.slice(0,16)}/></label>
-      <label className="block">Fin UTC<Input type="datetime-local" name="hasta" defaultValue={p.ficha?.promocion?.hasta.slice(0,16)}/></label>
-      <label className="block">Condiciones<Input name="condPromo" defaultValue={p.ficha?.promocion?.condiciones}/></label>
-    </details>
-    {error && <p role="alert">{error}</p>}
-    <label className="block"><input name="activo" type="checkbox" defaultChecked={p.activo}/> Activo al publicar</label><Button disabled={busy}>Guardar borrador</Button><Button type="button" variant="outline" onClick={cerrar}>Cerrar</Button>
-  </form>;
 }
 function Preparar({productos,busy,resultado,guardar}:{productos:Producto[];busy:boolean;resultado:string;guardar:(p:{conversationId:string;propuesta:Propuesta})=>void}){
  const [conversationId,setConversationId]=useState('');

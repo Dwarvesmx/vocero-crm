@@ -8,7 +8,8 @@ if(process.env.COMERCIAL_TEST!=="1"||!process.env.DATABASE_URL?.includes("127.0.
 const origin="http://127.0.0.1:55547",sql=postgres(process.env.DATABASE_URL,{max:1,connection:{TimeZone:"UTC"}});
 const browser=await chromium.launch({channel:"chrome",headless:true});
 try{
- const context=await browser.newContext({viewport:{width:1440,height:1000}});
+ const context=await browser.newContext({viewport:{width:1440,height:1000},colorScheme:"dark"});
+ await context.addCookies([{url:origin,name:"vocero-apariencia",value:encodeURIComponent(JSON.stringify({tema:"noche",letra:"urbanist",tamano:"normal",densidad:"normal"}))}]);
  const page=await context.newPage();const errors=[];page.on("pageerror",e=>errors.push(e.message));
  const r=await context.request.post(origin+"/api/auth/sign-up/email",{headers:{origin},data:{email:"comercial@example.invalid",password:"synthetic-test-password",name:"Operador sintético"}});
  assert.equal(r.ok(),true,`Registro sintético falló ${r.status()}`);
@@ -78,16 +79,99 @@ try{
  } else {
  await page.goto(origin+"/comercial");await page.getByRole("heading",{name:"Comercial",exact:true}).waitFor();
  await page.getByRole("button",{name:"Catálogo y extras",exact:true}).click();
+ await page.getByText("Herramientas de mantenimiento del catálogo",{exact:true}).click();
  const loaded=page.waitForResponse(r=>r.url().endsWith("/api/comercial")&&r.request().method()==="POST");
- await page.getByRole("button",{name:"Cargar catálogo V3"}).click();const seed=await loaded;assert.equal(seed.status(),200,await seed.text());await page.getByRole("button",{name:"Editar tarjeta",exact:true}).waitFor();
+ page.once("dialog",dialog=>dialog.accept());
+ await page.getByRole("button",{name:"Cargar catálogo V3"}).click();const seed=await loaded;assert.equal(seed.status(),200,await seed.text());
+ await page.getByText("Herramientas de mantenimiento del catálogo",{exact:true}).click();
+ const moto=process.env.MOTO_ONLY==="1";
+ const dir=resolve("../tmp/moto01-evidencia");
+ async function captura(nombre,width,height){
+   await page.setViewportSize({width,height});
+   await page.getByRole("region",{name:"Panel comercial"}).evaluate(el=>el.scrollTo(0,0));
+   const cabe=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('main,[aria-label="Panel comercial"]')].every(el=>el.scrollWidth<=el.clientWidth+1));
+   assert.ok(cabe,`Desbordamiento en ${nombre} a ${width} px`);
+   await page.screenshot({path:resolve(dir,`${nombre}-${width}.png`),animations:"disabled"});
+ }
+ if(moto){
+   mkdirSync(dir,{recursive:true});
+   const buscador=page.getByRole("searchbox",{name:"Buscar concepto"});
+   await buscador.fill("web");
+   await page.getByRole("button",{name:"Editar web",exact:true}).waitFor();
+   await page.getByLabel("Tipo de concepto").selectOption("extra");
+   await page.getByRole("button",{name:"Editar web",exact:true}).waitFor({state:"hidden"});
+   await page.getByLabel("Tipo de concepto").selectOption("");
+   await buscador.clear();
+   for(const [width,height] of [[360,800],[390,844],[430,900],[820,1000],[1440,1000]])await captura("catalogo",width,height);
+ }
  await page.getByRole("button",{name:"Editar web",exact:true}).click();
- await page.getByLabel("Autorización de precio").selectOption("aprobado");
  await page.getByLabel("Familia",{exact:true}).selectOption("presencia_digital");
+ await page.getByRole("button",{name:"Precios",exact:true}).click();
+ await page.getByLabel("Autorización de precio").selectOption("aprobado");
+ const [original]=await sql`select data from comercial_catalogo where organization_id=${org} and id='web'`;
+ if(moto){
+   await page.getByRole("button",{name:"Alcance",exact:true}).click();
+   await page.getByRole("button",{name:"Agregar límite",exact:true}).click();
+   await page.getByLabel("Parámetro",{exact:true}).last().fill("fichas_laboratorio");
+   await page.getByLabel("Valor",{exact:true}).last().fill("3");
+   await captura("editor-alcance",390,844);
+   await page.getByRole("button",{name:"Adicionales",exact:true}).click();
+   const compatibles=page.getByRole("group",{name:"Conceptos compatibles"});
+   await compatibles.getByRole("searchbox").fill("extra-01");
+   const extra=compatibles.getByRole("checkbox").first();
+   await extra.check();
+   await captura("editor-adicionales",390,844);
+   await page.getByRole("button",{name:"Alcance",exact:true}).click();
+   assert.equal(await page.getByLabel("Valor",{exact:true}).last().inputValue(),"3");
+   await page.getByRole("button",{name:"Publicación",exact:true}).click();
+   await captura("editor-revision",1440,1000);
+ }
  await page.getByRole("button",{name:"Guardar borrador",exact:true}).click();
+ await page.getByText("Revisiones de fichas comerciales",{exact:true}).click();
  await page.getByRole("button",{name:"Aprobar y publicar v1",exact:true}).waitFor();
  assert.equal((await sql`select data->>'precioEstado' as estado from comercial_catalogo where organization_id=${org} and id='web'`)[0].estado,"orientativo");
+ if(moto){
+   const [draft]=await sql`select data from comercial_ficha_revision where organization_id=${org} and producto_id='web'`;
+   assert.deepEqual(draft.data.limites,{...original.data.limites,fichas_laboratorio:3});
+   assert.deepEqual(draft.data.caracteristicas,original.data.caracteristicas);
+   assert.ok(draft.data.compatibles.includes("extra-01"));
+ }
  await page.getByRole("button",{name:"Aprobar y publicar v1",exact:true}).click();
+ await page.getByRole("button",{name:"Confirmar publicación",exact:true}).click();
  await page.getByText(/Página web · v1 · Publicada/).waitFor();
+ if(moto){
+   const quote="9fab132c-2dea-4e72-95fb-03f93f1f68df";
+   await sql`insert into message(id,organization_id,conversation_id,direction,text) values('ui-moto-aceptacion',${org},'ui-conv','in','Acepto la cotización aprobada')`;
+   await sql`insert into comercial_cotizacion(id,organization_id,conversation_id,contact_id,version,estado,aprobada_version,accepted_message_id) values(${quote},${org},'ui-conv','ui-contact',1,'aceptada',1,'ui-moto-aceptacion')`;
+   await sql`insert into comercial_version(id,organization_id,cotizacion_id,version,snapshot) values('ui-moto-version',${org},${quote},1,${sql.json({unico:149900,mensual:0,moneda:"MXN",conceptos:[],especial:"Sitio de taller",condiciones:"Servicio sintético"})})`;
+   await sql`insert into comercial_pedido(id,organization_id,cotizacion_id,version) values('ui-moto-pedido',${org},${quote},1)`;
+   await page.reload();
+   await page.getByRole("heading",{name:"Sitio de taller"}).waitFor();
+   await page.getByRole("article").getByText("Aceptada",{exact:true}).waitFor();
+   await captura("cotizaciones",390,844);
+   await page.getByRole("button",{name:"Contrataciones y pagos",exact:true}).click();
+   await page.locator("article span").filter({hasText:/^Pendiente de pago$/}).waitFor();
+   await captura("contrataciones",390,844);
+   await page.getByRole("button",{name:"Catálogo y extras",exact:true}).click();
+   await page.getByRole("button",{name:"Nuevo concepto",exact:true}).click();
+   await page.getByLabel("Nombre comercial",{exact:true}).fill("Soporte sintético");
+   await page.getByLabel("Descripción comercial",{exact:true}).fill("Servicio de prueba");
+   await page.getByLabel("Familia",{exact:true}).selectOption("consultoria");
+   await page.getByRole("button",{name:"Precios",exact:true}).click();
+   await page.getByLabel("Condiciones comerciales",{exact:true}).fill("Condiciones de laboratorio");
+   const aviso=page.waitForEvent("dialog",{timeout:5000});
+   const cerrar=page.getByRole("button",{name:"Cerrar",exact:true}).click();
+   const confirmacion=await aviso;
+   await confirmacion.dismiss();
+   await cerrar;
+   assert.equal(await page.getByLabel("Condiciones comerciales",{exact:true}).inputValue(),"Condiciones de laboratorio");
+   await page.getByRole("button",{name:"Guardar borrador",exact:true}).click();
+   await page.getByRole("button",{name:"Nuevo concepto",exact:true}).waitFor();
+   const [nuevo]=await sql`select data,publicada_at from comercial_ficha_revision where organization_id=${org} and producto_id='soporte-sintetico'`;
+   assert.equal(nuevo.publicada_at,null);
+   assert.equal(nuevo.data.unico,null);
+   assert.equal((await sql`select 1 from comercial_catalogo where organization_id=${org} and id='soporte-sintetico'`).length,0);
+ }
  if(process.env.MOTO_ONLY!=="1"){
  await page.getByRole("button",{name:"Cotizaciones y aprobaciones",exact:true}).click();
  await page.getByLabel("Conversación",{exact:true}).fill("ui-conv");await page.getByLabel("Producto",{exact:true}).selectOption("web");

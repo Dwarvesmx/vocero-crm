@@ -10,13 +10,13 @@ const snapshot=calcular(propuestaSchema.parse({conceptos:[{productoId:'web',cant
 describe('Navegación de cotizaciones',()=>{
  it('abre por defecto la lista y conserva el formulario de creación oculto',()=>{
   const html=renderToStaticMarkup(createElement(ComercialPanel));
-  expect(navegacionInicial.panel).toBe('lista');expect(html).toContain('Buscar cotización o contacto');
+  expect(navegacionInicial.panel).toBe('lista');expect(html).toContain('Buscar por folio, cliente o proyecto');
   expect(html).toContain('No hay cotizaciones todavía.');expect(html).toContain('Nueva cotización');
   expect(html).toMatch(/<div hidden=""[^>]*><section[^>]*><h2>Nueva cotización<\/h2>/);
  });
  it('mantiene un panel desplazable y el botón después del contenido del editor',()=>{
   const panel=renderToStaticMarkup(createElement(ComercialPanel));
-  expect(panel).toMatch(/<main class="[^"]*h-full[^"]*overflow-y-auto/);
+  expect(panel).toMatch(/<section aria-label="Panel comercial" class="[^"]*h-full[^"]*overflow-y-auto/);
   const editor=renderToStaticMarkup(createElement(PropuestaEditor,{productos:[producto],busy:false,guardar:()=>{}}));
   expect(editor.indexOf('Conceptos especiales solicitados')).toBeLessThan(editor.indexOf('Promoción administrativa'));
   expect(editor.indexOf('Promoción administrativa')).toBeLessThan(editor.indexOf('Guardar propuesta en una nueva versión'));

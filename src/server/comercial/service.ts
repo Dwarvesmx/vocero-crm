@@ -91,6 +91,22 @@ async function opcionesPedido(sql: TransactionSql, org: string, conversacion: st
     tarjetas: metodos.includes("tarjeta") ? metodosClipVerificados().filter(m => m !== "cash") : [] };
 }
 
+export async function comercialLeerVersionAprobada(actor: Actor, conversationId: string, cotizacionId: string, version: number) {
+  habilitado();
+  return getSql().begin(async sql => {
+    const conversacion = await contexto(sql, actor, conversationId);
+    const [historica] = await sql`select v.version, v.snapshot, v.created_at from comercial_version v
+      join comercial_cotizacion q on q.organization_id=v.organization_id and q.id=v.cotizacion_id
+      where q.organization_id=${actor.organizationId} and q.conversation_id=${conversationId} and q.contact_id=${String(conversacion.contact_id)}
+      and q.id=${cotizacionId} and v.version=${version} and v.version<q.version
+      and ((v.version=1 and v.snapshot->>'requiereAprobacion'='false') or exists(
+        select 1 from comercial_evento e where e.organization_id=v.organization_id and e.cotizacion_id=v.cotizacion_id
+          and e.action='decidir' and e.data->>'decision'='aprobar' and e.data->>'version'=v.version::text))`;
+    if (!historica) throw new ComercialError("no_encontrada",404);
+    return { versionHistorica: { ...historica, folio: await folioVisible(sql, actor.organizationId, conversationId, cotizacionId) } };
+  });
+}
+
 export async function comercialLeer(actor: Actor, conversationId?: string, cotizacionId?: string, pedidoId?: string) {
   habilitado();
   if (actor.userId) exigirAdmin(actor);
@@ -102,10 +118,12 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
       cotizacionId = pedido.cotizacion_id;
     }
     const conversacion = !actor.userId || conversationId ? await contexto(sql,actor,conversationId ?? "") : null;
+    const contactoBot = !actor.userId && conversacion ? String(conversacion.contact_id) : null;
     const productos = await catalogo(sql,actor.organizationId);
     const cotizaciones = await sql`select q.*,v.snapshot from comercial_cotizacion q join comercial_version v
       on v.organization_id=q.organization_id and v.cotizacion_id=q.id and v.version=q.version
       where q.organization_id=${actor.organizationId} and (${conversationId ?? null}::text is null or q.conversation_id=${conversationId ?? null})
+      and (${contactoBot}::text is null or q.contact_id=${contactoBot})
       and (${cotizacionId ?? null}::text is null or q.id=${cotizacionId ?? null}) order by q.created_at desc limit 100`;
     if (cotizacionId && !cotizaciones.length) throw new ComercialError("no_encontrada",404);
     for(const q of cotizaciones) {
@@ -128,6 +146,7 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
     }
     const pedidos = await sql`select p.* from comercial_pedido p join comercial_cotizacion q on q.id=p.cotizacion_id and q.organization_id=p.organization_id
       where p.organization_id=${actor.organizationId} and (${conversationId ?? null}::text is null or q.conversation_id=${conversationId ?? null})
+      and (${contactoBot}::text is null or q.contact_id=${contactoBot})
       and (${cotizacionId ?? null}::text is null or q.id=${cotizacionId ?? null}) order by p.created_at desc limit 100`;
     const general = !actor.userId && cobrosGenerales(actor.organizationId) && conversacion?.channel === "whatsapp";
     const clipDisponible = organizacionClip() === actor.organizationId &&

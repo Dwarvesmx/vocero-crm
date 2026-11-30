@@ -46,6 +46,37 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     await call(owner,{action:"catalogo",producto:{...producto,id:"extra",tipo:"extra",unico:29000,compatibles:["estandar"]}});
   });
   afterAll(async()=>{await sql?.end();});
+  it("MOTO-01 consulta solo versiones históricas aprobadas del contacto y conversación", async () => {
+    const q = await preparar({conceptos:[{productoId:"estandar",cantidad:1}],especial:"Integración de almacén"});
+    const ref={conversationId:"conv",cotizacionId:q.cotizacionId};
+    const propuesta={conceptos:[{productoId:"estandar",cantidad:2}]};
+    await call(owner,{action:"decidir",...ref,version:1,decision:"aprobar",motivo:"Primera propuesta autorizada"});
+    await call(owner,{action:"revisar",...ref,version:1,propuesta});
+    await call(owner,{action:"decidir",...ref,version:2,decision:"aprobar",motivo:"Segunda revisión autorizada"});
+    await call(owner,{action:"revisar",...ref,version:2,propuesta:{...propuesta,especial:"Revisión aún privada"}});
+    await call(owner,{action:"revisar",...ref,version:3,propuesta:{...propuesta,especial:"Revisión vigente"}});
+    const leer=async(version:number,conversationId="conv")=>botGet(new Request(
+      `http://localhost/api/bot/comercial?conversationId=${conversationId}&cotizacionId=${q.cotizacionId}&version=${version}`,
+      {headers:{"x-api-key":process.env.BOT_API_KEY!}},
+    ));
+    for(const version of [1,2]){
+      const respuesta=await leer(version);
+      expect(respuesta.status).toBe(200);
+      expect(await respuesta.json()).toMatchObject({versionHistorica:{version,folio:q.cotizacionId.slice(0,6)}});
+    }
+    expect((await leer(3)).status).toBe(404);
+    expect((await leer(1,"segundo")).status).toBe(404);
+    expect((await leer(1,"ajeno")).status).toBe(404);
+    const vigente=await comercialLeer(bot,"conv",q.cotizacionId);
+    expect(vigente.cotizaciones[0]).toMatchObject({version:4,estado:"pendiente"});
+    expect(vigente.pedidos).toHaveLength(0);
+    await sql`insert into contact(id,organization_id,wa_identity,name) values('moto-reasignado',${owner.organizationId},'moto-reasignado','Contacto sintético nuevo')`;
+    await sql`update conversation set contact_id='moto-reasignado' where id='conv'`;
+    try {
+      await expect(comercialLeer(bot,"conv",q.cotizacionId)).rejects.toMatchObject({code:"no_encontrada"});
+      expect((await leer(1)).status).toBe(404);
+    } finally { await sql`update conversation set contact_id='contacto' where id='conv'`; }
+  });
   it('Diagnóstico focalizado INC-01 limita la activación y no habilita avisos', async () => {
     const cotizacionId = '7cca677e-38ab-4395-8386-6df9435c0da2';
     const conversationId = 'cv_23blpiykaljo7xnuwywg';

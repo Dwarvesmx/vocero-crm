@@ -3,7 +3,7 @@ import { apiError, parseBody } from "@/lib/api";
 import { requireBotKey } from "@/server/bot/auth";
 import { getSql } from "@/lib/db";
 import { ComercialError, comandoSchema, type Actor } from "@/server/comercial/contracts";
-import { comercialEjecutar, comercialEnabled, comercialLeer } from "@/server/comercial/service";
+import { comercialEjecutar, comercialEnabled, comercialLeer, comercialLeerVersionAprobada } from "@/server/comercial/service";
 import { comercialError } from "@/server/comercial/http";
 export const dynamic = "force-dynamic";
 const camposDeTraza = new Set(["action", "requestKey", "conversationId", "cotizacionId", "version",
@@ -30,7 +30,17 @@ export async function GET(req: Request) {
   const url = new URL(req.url); const conversationId = url.searchParams.get("conversationId") ?? "";
   const actor = await guard(req,conversationId); if (actor instanceof Response) return actor;
   // Ningún parámetro permite elegir otro espacio u organización.
-  if ([...url.searchParams.keys()].some(k => !["conversationId","cotizacionId"].includes(k))) return apiError(422,"invalid_scope","Ámbito inválido");
+  if ([...url.searchParams.keys()].some(k => !["conversationId","cotizacionId","version"].includes(k))) return apiError(422,"invalid_scope","Ámbito inválido");
+  const version = url.searchParams.get("version");
+  if (version !== null) {
+    const cotizacionId = url.searchParams.get("cotizacionId");
+    const numero = Number(version);
+    if (!cotizacionId || !/^[1-9]\d*$/.test(version) || !Number.isSafeInteger(numero) || numero > 2147483647) {
+      return apiError(422,"invalid_reference","Referencia inválida");
+    }
+    try { return Response.json(await comercialLeerVersionAprobada(actor, conversationId, cotizacionId, numero)); }
+    catch(e) { return comercialError(e); }
+  }
   try { return Response.json(await comercialLeer(actor,conversationId,url.searchParams.get("cotizacionId") ?? undefined)); }
   catch(e) { return comercialError(e); }
 }

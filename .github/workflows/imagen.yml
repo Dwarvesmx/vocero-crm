@@ -1,5 +1,6 @@
 name: Validar LUK-AS01 en Linux
 on:
+  workflow_dispatch:
   push:
     branches: [ci/luk-as01-linux]
 permissions:

@@ -2,7 +2,6 @@ name: Validar LUK-AS01 en Linux
 on:
   push:
     branches: [ci/luk-as01-linux]
-    paths: [.github/workflows/validar-luk-as01-linux.yml]
 permissions:
   contents: read
 jobs:

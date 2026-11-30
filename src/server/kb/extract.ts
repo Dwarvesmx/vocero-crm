@@ -2,12 +2,12 @@ import { inflateRawSync } from "node:zlib";
 export const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024;
 export const MAX_TEXT_CHARS = 100000;
 const types = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", txt: "text/plain" } as const;
-export function validarDocumento(name: string, mime: string, data: Buffer) {
+export function validarDocumento(name: string, mime: string, data: Buffer, maxBytes = MAX_DOCUMENT_BYTES) {
     const ext = name.split(".").pop()?.toLowerCase() as keyof typeof types;
     if (!types[ext] || (mime && mime !== "application/octet-stream" && mime !== types[ext]))
         throw new Error("Usa PDF con texto, DOCX o TXT UTF-8.");
-    if (!data.length || data.length > MAX_DOCUMENT_BYTES)
-        throw new Error("El documento debe pesar entre 1 byte y 5 MB.");
+    if (!data.length || data.length > maxBytes)
+        throw new Error(`El documento debe pesar entre 1 byte y ${maxBytes / 1048576} MiB.`);
     if (ext === "pdf" && data.subarray(0, 5).toString() !== "%PDF-")
         throw new Error("El archivo no es un PDF válido.");
     if (ext === "docx")
@@ -73,8 +73,8 @@ export function fragmentarTexto(text: string) {
     }
     return chunks;
 }
-export async function extraerDocumento(name: string, mime: string, data: Buffer) {
-    const { ext } = validarDocumento(name, mime, data);
+export async function extraerDocumento(name: string, mime: string, data: Buffer, maxBytes = MAX_DOCUMENT_BYTES) {
+    const { ext } = validarDocumento(name, mime, data, maxBytes);
     let text: string;
     if (ext === "txt")
         text = new TextDecoder("utf-8", { fatal: true }).decode(data);

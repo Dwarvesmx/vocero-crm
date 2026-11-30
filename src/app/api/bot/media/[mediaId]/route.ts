@@ -7,6 +7,7 @@ import { getCredentialsByOrg } from "@/server/whatsapp/credentials";
 import { downloadGraphMedia, MediaFetchError, readMediaFile } from "@/server/whatsapp/media";
 import { extraerDocumento } from "@/server/kb/extract";
 import { diasRetencionZernio } from "@/server/zernio/whatsapp-retencion";
+import { LIMITE_PDF_COMERCIAL, LIMITE_DOCUMENTO_COMERCIAL, LIMITE_AUDIO_WHATSAPP, LIMITE_IMAGEN_WHATSAPP } from "@/server/zernio/whatsapp-limites";
 
 export const dynamic = "force-dynamic";
 
@@ -43,12 +44,15 @@ export async function GET(
         gt(schema.mediaAsset.createdAt, new Date(Date.now() - diasRetencionZernio() * 86_400_000)),
         sql`${schema.mediaAsset.payload}->'multimediaZernio' = 'true'::jsonb`
       )).limit(1);
-    if (!asset?.size || asset.size > MAX_MEDIA_BYTES) return apiError(404, "not_found", "Adjunto no disponible.");
+    const limite = asset?.mime === "application/pdf" ? LIMITE_PDF_COMERCIAL :
+      asset?.mime?.startsWith("audio/") ? LIMITE_AUDIO_WHATSAPP :
+      asset?.mime?.startsWith("image/") ? LIMITE_IMAGEN_WHATSAPP : LIMITE_DOCUMENTO_COMERCIAL;
+    if (!asset?.size || asset.size > limite) return apiError(404, "not_found", "Adjunto no disponible.");
     try {
       const data = await readMediaFile(organizationId, asset.id);
       if (data.length !== asset.size) return apiError(404, "not_found", "Adjunto no disponible.");
       if (asset.mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" && asset.name) {
-        const texto = await extraerDocumento(asset.name, asset.mime, data);
+        const texto = await extraerDocumento(asset.name, asset.mime, data, LIMITE_DOCUMENTO_COMERCIAL);
         return new Response(texto.slice(0, 4).map((fragmento, i) => i ? fragmento.slice(150) : fragmento).join(""), {
           headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store",
             "x-content-type-options": "nosniff" },

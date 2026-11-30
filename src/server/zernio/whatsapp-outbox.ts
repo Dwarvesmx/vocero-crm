@@ -7,7 +7,9 @@ import { newId } from "@/lib/db/ids";
 import { MetaApiError } from "@/lib/meta/client";
 import { publish } from "@/server/events/bus";
 import { obtenerZernioWhatsAppPorOrg } from "@/server/zernio/whatsapp-credenciales";
-import { enviarTextoWhatsAppZernio } from "@/server/zernio/whatsapp-envio";
+import { enviarNotaWhatsAppZernio, enviarTextoWhatsAppZernio } from "@/server/zernio/whatsapp-envio";
+import { deleteMediaFile, saveMediaFile } from "@/server/whatsapp/media";
+import { urlNotaOgg } from "./whatsapp-nota";
 import { liberarSalidaZernio, recuperarSalidasInciertasZernio } from "./whatsapp-autorizacion";
 import { prepararAvisosPago, rutaAvisoPago } from "@/server/comercial/notificaciones-pago";
 
@@ -29,6 +31,7 @@ export function politicaEnvioZernio(status: number, attempts: number, edadMs: nu
 export async function encolarEnvioWhatsAppZernio(input: {
   organizationId: string; conversationId: string; accountRef: string;
   threadRef: string; text: string; requestKey: string; aiGenerated?: boolean; handoffReason?: string; sourceDispatchId?: string;
+  nota?: Buffer;
 }) {
   const db = getDb();
   const buscar = async () => (await db.select({ job: schema.zernioWhatsappOutbox, text: schema.message.text, scope: schema.message.scopeKind, aiGenerated: schema.message.aiGenerated })
@@ -47,6 +50,7 @@ export async function encolarEnvioWhatsAppZernio(input: {
   const previo = await buscar();
   if (previo) return validar(previo);
   const messageId = newId("message");
+  let archivoNota: string | undefined;
   try { await db.transaction(async (tx) => {
     // Mantiene el mismo orden que el cambio de ruta y la restitución.
     await tx.execute(sql`select id from organization where id=${input.organizationId} for update`);
@@ -84,8 +88,20 @@ export async function encolarEnvioWhatsAppZernio(input: {
     }
     if (input.aiGenerated && (!conv.aiEnabled || conv.handoffAt || conv.handoffPendingMessageId))
       throw new Error("Atención humana pendiente o activa");
+    let notaId: string | undefined;
+    if (input.nota && input.aiGenerated && input.sourceDispatchId && urlNotaOgg(messageId, new Date())) {
+      const id = newId("mediaAsset");
+      const path = await saveMediaFile(input.organizationId, id, input.nota, "audio/ogg").catch(() => null);
+      if (path) {
+        archivoNota = id;
+        await tx.insert(schema.mediaAsset).values({ id, organizationId: input.organizationId, kind: "audio",
+          fileName: "nota.ogg", mimeType: "audio/ogg", fileSize: input.nota.length, storagePath: path,
+          fetchStatus: "available", payload: { notaZernio: true, voice: true } });
+        notaId = id;
+      } else console.info("voz_zernio_fallback alojamiento");
+    }
     await tx.insert(schema.message).values({ id: messageId, organizationId: input.organizationId,
-      conversationId: input.conversationId, direction: "out", type: "text", text: input.text,
+      conversationId: input.conversationId, direction: "out", type: notaId ? "audio" : "text", text: input.text, mediaAssetId: notaId,
       status: "pending", origin: input.aiGenerated ? "ai" : "operator", aiGenerated: input.aiGenerated ?? false });
     await tx.insert(schema.zernioWhatsappOutbox).values({ id: newId("dispatch"),
       organizationId: input.organizationId, conversationId: input.conversationId, messageId,
@@ -97,6 +113,7 @@ export async function encolarEnvioWhatsAppZernio(input: {
     await tx.update(schema.conversation).set({ lastMessageAt: new Date(), updatedAt: new Date() })
       .where(and(eq(schema.conversation.id, input.conversationId), eq(schema.conversation.organizationId, input.organizationId)));
   }); } catch (error) {
+    if (archivoNota) await deleteMediaFile(input.organizationId, archivoNota).catch(() => {});
     // Dos solicitudes simultáneas con la misma clave: el índice hace rollback
     // del perdedor; tras él se consulta la intención ganadora.
     const existente = await buscar();
@@ -144,12 +161,32 @@ export async function procesarEnvioZernioReservado(job: Job) {
     if (Date.now() - job.createdAt.getTime() >= MAX_EDAD_MS) throw new MetaApiError("Ventana de idempotencia agotada", { status: 400 });
     const cred = await obtenerZernioWhatsAppPorOrg(job.organizationId);
     if (!cred || cred.accountRef !== job.accountRef) throw new MetaApiError("Cuenta no disponible", { status: 400 });
-    const [msg] = await db.select({ text: schema.message.text,scope:schema.message.scopeKind }).from(schema.message)
+    const [msg] = await db.select({ text: schema.message.text, scope: schema.message.scopeKind, nota: schema.mediaAsset.payload,
+      notaId: schema.mediaAsset.id }).from(schema.message).leftJoin(schema.mediaAsset, and(
+      eq(schema.message.mediaAssetId, schema.mediaAsset.id), eq(schema.message.organizationId, schema.mediaAsset.organizationId)))
       .where(and(eq(schema.message.id, job.messageId), eq(schema.message.organizationId, job.organizationId))).limit(1);
     if(msg?.scope && msg.scope!=="commercial")throw new MetaApiError("Ámbito no comercial",{status:400});
     if (!msg?.text) throw new MetaApiError("Mensaje no disponible", { status: 400 });
-    const wamid = await enviarTextoWhatsAppZernio({ token: cred.token, cuentaAutorizada: job.accountRef,
-      conversationId: job.threadRef, texto: msg.text, idempotencyKey: job.requestKey, plantilla: pago?.plantilla });
+    const destino = { token: cred.token, cuentaAutorizada: job.accountRef, conversationId: job.threadRef };
+    const esNota = (msg.nota as { notaZernio?: boolean } | null)?.notaZernio === true;
+    let wamid: string | undefined;
+    if (esNota && msg.notaId) {
+      const url = process.env.ZERNIO_NEA_VOZ_SALIENTE === "true" ? urlNotaOgg(job.messageId, job.createdAt) : null;
+      if (!url && job.attempts > 1) throw new MetaApiError("Resultado de audio incierto", { status: 400, type: "nota_incierta" });
+      if (url) {
+        try {
+          wamid = await enviarNotaWhatsAppZernio({ ...destino, attachmentUrl: url, idempotencyKey: `${job.requestKey}:voz` });
+        } catch (error) {
+          if (!(error instanceof MetaApiError) || job.attempts !== 1 || ![400, 413, 415, 422].includes(error.status)) throw error;
+        }
+      }
+      if (!wamid) {
+        await db.update(schema.message).set({ type: "text", mediaAssetId: null }).where(and(
+          eq(schema.message.organizationId, job.organizationId), eq(schema.message.id, job.messageId)));
+        console.info("voz_zernio_fallback transporte_o_vigencia");
+      }
+    }
+    wamid ??= await enviarTextoWhatsAppZernio({ ...destino, texto: msg.text, idempotencyKey: job.requestKey, plantilla: pago?.plantilla });
     const confirmado = await db.transaction(async (tx) => {
       const [finished] = await tx.update(schema.zernioWhatsappOutbox).set({ status: "completado", leasedUntil: null, updatedAt: new Date() })
         .where(propietario(job)).returning({ id: schema.zernioWhatsappOutbox.id });
@@ -168,7 +205,8 @@ export async function procesarEnvioZernioReservado(job: Job) {
     const status = error instanceof MetaApiError ? error.status : 0;
     const { retry, demoraMs } = politicaEnvioZernio(status, job.attempts, Date.now() - job.createdAt.getTime());
     const marcado = await db.transaction(async (tx) => {
-      const incierto=aviso && (status===0 || status===408 || status>=500);
+      const incierto=(aviso && (status===0 || status===408 || status>=500)) ||
+        (error instanceof MetaApiError && error.type === "nota_incierta");
       const [updated] = await tx.update(schema.zernioWhatsappOutbox).set({ status: incierto ? 'incierto' : retry ? "pendiente" : "fallido", leasedUntil: null,
         notBefore: new Date(Date.now() + demoraMs), updatedAt: new Date() })
         .where(propietario(job)).returning({ id: schema.zernioWhatsappOutbox.id });

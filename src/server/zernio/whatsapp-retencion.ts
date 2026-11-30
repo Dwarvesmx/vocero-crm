@@ -8,12 +8,14 @@ export function diasRetencionZernio(): number {
 
 /** Conserva el mensaje y separa la retención de adjuntos de consulta de los comprobantes. */
 export async function purgarAdjuntosZernio(ahora: Date): Promise<number> {
-  if (process.env.ZERNIO_NEA_MEDIA_ENABLED !== "true") return 0;
+  const multimedia = process.env.ZERNIO_NEA_MEDIA_ENABLED === "true";
   const corte = new Date(ahora.getTime() - diasRetencionZernio() * 86_400_000);
   return getSql().begin(async sql => {
     const archivos = await sql<{id:string; organization_id:string}[]>`select id,organization_id from media_asset
-      where storage_path is not null and created_at < ${corte.toISOString()}::timestamp
-        and payload->'multimediaZernio'='true'::jsonb
+      where storage_path is not null and (
+        (${multimedia} and created_at < ${corte.toISOString()}::timestamp and payload->'multimediaZernio'='true'::jsonb)
+        or (created_at < ${new Date(ahora.getTime() - 86_400_000).toISOString()}::timestamp and payload->'notaZernio'='true'::jsonb)
+      )
       order by created_at limit 50 for update skip locked`;
     for (const archivo of archivos) {
       await deleteMediaFile(archivo.organization_id, archivo.id);

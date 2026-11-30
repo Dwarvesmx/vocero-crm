@@ -487,6 +487,7 @@ export async function sendText(input: {
   requestKey?: string;
   sourceDispatchId?: string;
   handoffReason?: string;
+  nota?: Buffer;
 }): Promise<SendResult> {
   const target = await prepareSend(
     input.conversationId,
@@ -523,6 +524,7 @@ export async function sendText(input: {
       conversationId: input.conversationId, accountRef: target.zernioWhatsapp.accountRef,
       threadRef: target.conversation.channelThreadRef!, text, requestKey: input.requestKey,
       sourceDispatchId: input.sourceDispatchId,
+      nota: input.aiGenerated && input.sourceDispatchId && !input.handoffReason ? input.nota : undefined,
       ...(input.aiGenerated ? { aiGenerated: true, handoffReason: input.handoffReason } : {}) });
     return { messageId, ...(input.handoffReason ? { handoffManaged: true } : {}) };
   }

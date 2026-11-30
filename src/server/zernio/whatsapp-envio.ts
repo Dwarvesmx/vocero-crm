@@ -42,6 +42,10 @@ export async function enviarNotaWhatsAppZernioDev(input: DestinoWhatsAppZernio &
 }): Promise<string> {
   if (process.env.NODE_ENV === "production" || process.env.ZERNIO_DEV_VOICE_OUTBOUND !== "true")
     throw new Error("Voz saliente disponible solo en laboratorio");
+  return enviarNotaWhatsAppZernio(input);
+}
+
+export async function enviarNotaWhatsAppZernio(input: DestinoWhatsAppZernio & { attachmentUrl: string }): Promise<string> {
   const url = new URL(input.attachmentUrl);
   if (url.protocol !== "https:" || url.username || url.password || url.hash || !/\.ogg$/i.test(url.pathname))
     throw new Error("URL de nota de voz inválida");

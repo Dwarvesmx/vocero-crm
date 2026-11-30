@@ -11,6 +11,7 @@ import { AiPausedError, SendError, sendText } from "@/server/inbox/send";
 import { toHandoffReason } from "@/server/bot/handoff";
 import { guardarRespuestaDePrueba } from "@/server/lab/sandbox";
 import { StaleCommercialDispatchError } from "@/server/zernio/whatsapp-outbox";
+import { notaOgg, MAX_NOTA_BYTES } from "@/server/zernio/whatsapp-nota";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +24,7 @@ const bodySchema = z.object({
   responseId: z.string().uuid().optional(),
   dispatchId: z.string().min(1).max(128).optional(),
   handoffReason: z.string().max(128).optional(),
+  notaOgg: z.string().max(Math.ceil(MAX_NOTA_BYTES / 3) * 4).optional(),
 });
 
 /**
@@ -92,6 +94,7 @@ export async function POST(req: Request) {
       sourceDispatchId: body.data.dispatchId,
       ...(body.data.handoffReason ? { handoffReason: toHandoffReason(body.data.handoffReason) } : {}),
       requestKey: body.data.responseId ? `nea:${body.data.responseId.toLowerCase()}` : undefined,
+      nota: body.data.responseId && body.data.dispatchId && !body.data.handoffReason ? notaOgg(body.data.notaOgg) : undefined,
     });
     return Response.json({ messageId: result.messageId, ...(result.handoffManaged ? { handoffManaged: true } : {}) });
   } catch (err) {

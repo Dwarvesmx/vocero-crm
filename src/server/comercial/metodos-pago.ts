@@ -27,7 +27,7 @@ export async function identificaPedido(sql: TransactionSql, org: string, convers
     join comercial_version v on v.organization_id=q.organization_id and v.cotizacion_id=q.id and v.version=coalesce(p.version,q.version)
     left join comercial_cobro_spei s on s.organization_id=p.organization_id and s.pedido_id=p.id
     where q.organization_id=${org} and q.conversation_id=${conversacion}`;
-  const folioCitado = texto.match(/\bfolio\s+([a-f0-9]{8})\b/i)?.[1]?.toLowerCase();
+  const folioCitado = texto.match(/\bfolio\s+([a-f0-9]{6}(?:[a-f0-9]{2})?)\b/i)?.[1]?.toLowerCase();
   const folios = propuestas.filter(p => mencionaPedido(texto, [p.referencia, p.cotizacion_id]) ||
     (folioCitado && p.cotizacion_id.toLowerCase().startsWith(folioCitado)));
   if (folios.length || folioCitado || /\b(?:MN[a-f0-9]{16}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\b/i.test(texto))

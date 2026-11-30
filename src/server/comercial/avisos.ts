@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getSql } from "@/lib/db";
 import type { Snapshot } from "./contracts";
+import { folioVisible } from "./folio";
 import conciliacion from "./catalogo-conciliacion-v3.json";
 
 const moneda = new Intl.NumberFormat("es-MX", {
@@ -101,7 +102,8 @@ export async function prepararAvisosComerciales() {
         continue;
       }
       const key=`comercial-aviso:${e.cotizacion_id}:${e.data.version}:${c!.contact_id}`;
-      const text = formatearAvisoAprobacion(e.cotizacion_id, e.data.version, c!.snapshot);
+      const folio = await folioVisible(sql, e.organization_id, c!.id, e.cotizacion_id);
+      const text = formatearAvisoAprobacion(folio, e.data.version, c!.snapshot);
       if (text.length>4096) {
         await sql`update comercial_evento set data=data||'{"estado":"bloqueado","motivo":"alcance_excede_limite_del_canal"}'::jsonb where id=${e.id}`;
         continue;

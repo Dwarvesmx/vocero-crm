@@ -66,7 +66,7 @@ export function autorizacionAvisoCompleta(texto: string): boolean {
 /** Extrae una referencia ligada a la autorización. El servicio comprueba su alcance y unicidad. */
 export function referenciaAvisoExplicita(texto: string): { id: string; version: number } | null {
   const normal = normalizar(texto);
-  const referencia = /\b(cotizacion|propuesta)\s+#?([0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)\s*,?\s+v(?:ersion)?\s*([1-9]\d{0,9})\b(?![.,]\d)/gu;
+  const referencia = /\b(cotizacion|propuesta)\s+(?:con\s+)?(?:folio\s+)?#?([0-9a-f]{6}|[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)\s*[,·]?\s+v(?:ersion)?\s*([1-9]\d{0,9})\b(?![.,]\d)/gu;
   const coincidencias = [...normal.matchAll(referencia)];
   if (coincidencias.length !== 1) return null;
   const [original, objeto, id, version] = coincidencias[0]!;

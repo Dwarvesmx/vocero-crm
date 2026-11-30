@@ -14,6 +14,7 @@ import { metodosClipVerificados, organizacionClip } from "./clip/cliente";
 import { alcanceCobro, cobrosGenerales, aceptacionConPreferencia, importeDefinitivo, metodosPagoDisponibles, metodosPagoAutorizados } from "./metodos-pago";
 import { conciliarSpei } from "./spei";
 import { confirmaPreparacion } from "./intencion-cotizacion";
+import { folioVisible, hayColisionDeFolio } from "./folio";
 
 export const comercialEnabled = () => process.env.COMERCIAL_V1_ENABLED === "true";
 function habilitado() { if (!comercialEnabled()) throw new ComercialError("no_disponible",404); }
@@ -48,6 +49,7 @@ async function consentimiento(sql: TransactionSql, org:string, quote:string, ver
 async function estadoCotizacion(sql:TransactionSql,org:string,q:Record<string,unknown>) {
   const [v]=await sql`select snapshot from comercial_version where organization_id=${org} and cotizacion_id=${String(q.id)} and version=${Number(q.version)}`;
   return {cotizacionId:String(q.id),negociacionId:String(q.id),version:Number(q.version),estado:String(q.estado),snapshot:v!.snapshot,
+    folio:await folioVisible(sql,org,String(q.conversation_id),String(q.id)),
     consentimiento:await consentimiento(sql,org,String(q.id),Number(q.version)),
     aviso:await estadoAviso(sql,org,String(q.id),Number(q.version))};
 }
@@ -107,6 +109,7 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
       and (${cotizacionId ?? null}::text is null or q.id=${cotizacionId ?? null}) order by q.created_at desc limit 100`;
     if (cotizacionId && !cotizaciones.length) throw new ComercialError("no_encontrada",404);
     for(const q of cotizaciones) {
+      q.folio = await folioVisible(sql, actor.organizationId, String(q.conversation_id), String(q.id));
       q.consentimiento=await consentimiento(sql,actor.organizationId,String(q.id),Number(q.version));
       q.aviso=await estadoAviso(sql,actor.organizationId,String(q.id),Number(q.version));
     }
@@ -378,7 +381,9 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
             values(${quoteId},${actor.organizationId},${cmd.conversationId},${String(c.contact_id)},${version},${estado},${estado === "aprobada" ? version : null})`;
         } else await sql`update comercial_cotizacion set version=${version},estado=${estado},aprobada_version=null where organization_id=${actor.organizationId} and id=${quoteId}`;
         await sql`insert into comercial_version(id,organization_id,cotizacion_id,version,snapshot) values(${randomUUID()},${actor.organizationId},${quoteId},${version},${JSON.stringify(snapshot)}::text::jsonb)`;
-        result = { cotizacionId: quoteId, negociacionId:quoteId, version, estado, snapshot, consentimiento:{registrado:false,preguntaPendiente:false} };
+        result = { cotizacionId: quoteId, negociacionId:quoteId, version, estado, snapshot,
+          folio: await folioVisible(sql, actor.organizationId, cmd.conversationId, quoteId),
+          consentimiento:{registrado:false,preguntaPendiente:false} };
       } else if (q) {
         quoteId = String(q.id);
         const [v] = await sql`select snapshot,created_at from comercial_version where organization_id=${actor.organizationId} and cotizacion_id=${quoteId} and version=${cmd.version}`;
@@ -480,18 +485,17 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
             if (m && !completa) {
               const referencia = referenciaAvisoExplicita(String(m.text));
               if (diagnostico && referencia && (referencia.version !== cmd.version ||
-                (referencia.id !== quoteId.toLowerCase() && referencia.id !== quoteId.toLowerCase().slice(0,8)))) {
+                (referencia.id !== quoteId.toLowerCase() && !([6, 8].includes(referencia.id.length) && quoteId.toLowerCase().startsWith(referencia.id))))) {
                 throw new ComercialError('consentimiento_de_otra_negociacion',422);
               }
               if (referencia?.version === cmd.version) {
                 const id = quoteId.toLowerCase();
                 if (referencia.id === id) completa = true;
-                else if (referencia.id.length === 8 && id.startsWith(referencia.id)) {
-                  const [colision] = await sql`select 1 from comercial_cotizacion
-                    where organization_id=${actor.organizationId} and conversation_id=${cmd.conversationId}
-                      and id<>${quoteId} and lower(left(id,8))=${referencia.id} limit 1`;
-                  if (diagnostico && colision) throw new ComercialError('seleccionar_negociacion',422);
-                  completa = !colision;
+                else if ([6, 8].includes(referencia.id.length) && id.startsWith(referencia.id)) {
+                  if (await hayColisionDeFolio(sql, actor.organizationId, cmd.conversationId, quoteId, referencia.id)) {
+                    throw new ComercialError('seleccionar_negociacion',422);
+                  }
+                  completa = true;
                 }
               }
             }
@@ -565,6 +569,10 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
           const preguntaCoincide = pregunta?.cotizacion_id === quoteId && pregunta?.version === String(cmd.version);
           let acreditada: boolean;
           if (general) {
+            const folioCorto = texto.match(/\bfolio\s+([a-f0-9]{6})\b/i)?.[1]?.toLowerCase();
+            if (folioCorto && await hayColisionDeFolio(sql, actor.organizationId, cmd.conversationId, quoteId, folioCorto)) {
+              throw new ComercialError('seleccionar_negociacion',422);
+            }
             const candidatas = await sql<{id:string;version:number;snapshot:Snapshot}[]>`select c.id,c.version,v.snapshot
               from comercial_cotizacion c join comercial_version v on v.organization_id=c.organization_id
                 and v.cotizacion_id=c.id and v.version=c.version

@@ -1,5 +1,26 @@
 import {describe,it,expect} from 'vitest';
 import {respuestaAviso,respuestaAvisoEnContexto,autorizacionAvisoCompleta,referenciaAvisoExplicita} from '@/server/comercial/consentimiento';
+import {coincideAceptacionComercial} from '@/server/comercial/aceptacion';
+import {folioVisible} from '@/server/comercial/folio';
+import type {TransactionSql} from 'postgres';
+
+it('reconoce el folio corto y conserva el anterior para la misma versión', () => {
+  const propuesta = {id:'abcdef12-aaaa-bbbb-cccc-0123456789ab', version:2, importe:149900, alcances:[]};
+  expect(coincideAceptacionComercial('Acepto la propuesta folio ABCDEF versión 2', propuesta)).toBe('explicita');
+  expect(coincideAceptacionComercial('Acepto la propuesta folio ABCDEF12 versión 2', propuesta)).toBe('explicita');
+  expect(coincideAceptacionComercial('Acepto la propuesta folio ABCDEF versión 1', propuesta)).toBeNull();
+  expect(referenciaAvisoExplicita('Te autorizo a notificarme por WhatsApp cuando aprueben la propuesta con folio ABCDEF · versión 2.')).toEqual({id:'abcdef',version:2});
+});
+
+it('usa ocho caracteres cuando dos cotizaciones del hilo comparten el folio corto', async () => {
+  const id = 'abcdef12-aaaa-bbbb-cccc-0123456789ab';
+  const consulta = (filas: unknown[]) => (async (_: TemplateStringsArray, ...valores: unknown[]) => {
+    expect(valores).toEqual(['org', 'hilo', id, 6, 'abcdef']);
+    return filas;
+  }) as unknown as TransactionSql;
+  await expect(folioVisible(consulta([]), 'org', 'hilo', id)).resolves.toBe('abcdef');
+  await expect(folioVisible(consulta([{}]), 'org', 'hilo', id)).resolves.toBe('abcdef12');
+});
 
 it('INC-01 liga el aviso explícito a una sola cotización y versión',()=>{
   const frase = 'Autorizo que me avises por este WhatsApp cuando se apruebe mi cotización abcdef12, versión 1.';

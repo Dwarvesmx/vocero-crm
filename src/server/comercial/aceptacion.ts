@@ -35,7 +35,7 @@ export function coincideAceptacionComercial(texto: string, propuesta: {
       try { if (mxnACentavos(importe.replaceAll(",", "")) !== propuesta.importe) return null; } catch { return null; }
     }
     if (version && Number(version) !== propuesta.version) return null;
-    if (folio && folio !== propuesta.id.toLowerCase() && !(folio.length === 8 && propuesta.id.toLowerCase().startsWith(folio))) return null;
+    if (folio && folio !== propuesta.id.toLowerCase() && !([6, 8].includes(folio.length) && propuesta.id.toLowerCase().startsWith(folio))) return null;
     tieneReferencia = true;
     frase = frase.slice(0, referencia.index).trim();
   }

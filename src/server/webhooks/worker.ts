@@ -7,6 +7,7 @@ import {
   type FilaEvento,
 } from "./eventos";
 import { procesarFuente } from "./procesar";
+import { purgarAdjuntosZernio } from "@/server/zernio/whatsapp-retencion";
 
 /**
  * 047 — El barrido de los eventos de webhook.
@@ -104,6 +105,8 @@ export async function barrido(ahora: Date = new Date()): Promise<number> {
       e.ultimaPurga = ahora.getTime();
       const borrados = await purgar(ahora);
       if (borrados > 0) console.log(`[webhooks] ${borrados} evento(s) viejo(s) borrado(s)`);
+      const adjuntos = await purgarAdjuntosZernio(ahora);
+      if (adjuntos > 0) console.log(`[webhooks] ${adjuntos} adjunto(s) vencido(s) eliminados`);
     }
     return filas.length;
   } catch (err) {

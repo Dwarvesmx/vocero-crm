@@ -8,9 +8,10 @@ import { resolverIngresoComercialWhatsApp } from "@/server/demo-center/infra/wha
 import { ZERNIO_BASE } from "@/server/zernio";
 import { MAX_COMPROBANTE, mimeComprobante } from "@/server/comercial/spei";
 import { alcanceCobro, cobrosGenerales, organizacionMetodosPago } from "@/server/comercial/metodos-pago";
+import { validarDocumento } from "@/server/kb/extract";
 
 
-async function descargarComprobante(token: string, cuenta: string, mediaId: string) {
+async function descargarAdjunto(token: string, cuenta: string, mediaId: string, limite: number) {
   const query = new URLSearchParams({ accountId: cuenta });
   const r = await fetch(`${ZERNIO_BASE}/whatsapp/media/${encodeURIComponent(mediaId)}?${query}`, {
     headers: { Authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(8000), cache: "no-store",
@@ -25,13 +26,42 @@ async function descargarComprobante(token: string, cuenta: string, mediaId: stri
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.length;
-      if (bytes > MAX_COMPROBANTE) { await reader.cancel(); return null; }
+      if (bytes > limite) { await reader.cancel(); return null; }
       partes.push(value);
     }
   } finally { reader.releaseLock(); }
-  const archivo = Buffer.concat(partes);
-  const mimeType = mimeComprobante(archivo);
-  return mimeType ? { archivo, mimeType } : null;
+  return { archivo: Buffer.concat(partes), mime: r.headers.get("Content-Type")?.split(";")[0]?.trim() ?? "" };
+}
+
+const LIMITE_ADJUNTO = 5 * 1024 * 1024;
+const ADJUNTO_NO_DISPONIBLE = "[Adjunto no disponible]";
+
+function identificarAdjunto(archivo: Buffer, mime: string, tipo: string, nombre: string | null) {
+  if (!archivo.length) return null;
+  const firma = mimeComprobante(archivo);
+  if (tipo === "image" && (firma === "image/jpeg" || firma === "image/png"))
+    return { kind: "image" as const, mimeType: firma };
+  if (tipo === "audio" && archivo.subarray(0, 4).toString() === "OggS" && archivo.subarray(0, 64).includes("OpusHead"))
+    return { kind: "audio" as const, mimeType: "audio/ogg" };
+  if (tipo !== "document" && tipo !== "file") return null;
+  if (firma === "application/pdf") return { kind: "document" as const, mimeType: firma };
+  const ext = nombre?.split(".").pop()?.toLowerCase();
+  try {
+    if (ext === "docx") {
+      const validado = validarDocumento(nombre!, mime, archivo);
+      return { kind: "document" as const, mimeType: validado.mime };
+    }
+    if (ext === "xlsx" && archivo.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 3, 4])))
+      return { kind: "document" as const, mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
+    if (ext === "txt" || ext === "csv") {
+      const texto = new TextDecoder("utf-8", { fatal: true }).decode(archivo);
+      if (!texto.trim() || texto.includes("\0")) return null;
+      return { kind: "document" as const, mimeType: ext === "csv" ? "text/csv" : "text/plain" };
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 /** El worker solo recibe eventos autenticados y guardados por la ruta. */
@@ -58,9 +88,12 @@ export async function procesarEntranteWhatsAppZernio(payload: unknown): Promise<
   if (!entrada) throw new Error("Mensaje de WhatsApp no soportado");
   const comercial = await resolverIngresoComercialWhatsApp(cred.organizationId, accountRef, evento);
   if (comercial.blocked) return;
-  const candidato = evento.message.attachments?.find(a => a.type === "image" || a.type === "document");
+  const multimedia = process.env.ZERNIO_NEA_MEDIA_ENABLED === "true";
+  const candidato = evento.message.attachments?.find(a =>
+    a.type === "image" || a.type === "document" || (multimedia && (a.type === "file" || a.type === "audio")));
   const mediaId = candidato?.payload?.id;
-  const hilos = candidato && organizacionMetodosPago() === cred.organizationId ? await getSql()`
+  const compatibleRecibo = candidato?.type === "image" || candidato?.type === "document" || candidato?.type === "file";
+  const hilos = compatibleRecibo && organizacionMetodosPago() === cred.organizationId ? await getSql()`
     select c.id from conversation c where c.organization_id=${cred.organizationId}
       and c.channel='whatsapp' and c.channel_thread_ref=${entrada.threadRef} and not c.is_test
       and (not ${cobrosGenerales(cred.organizationId)} or exists(select 1 from comercial_cotizacion q
@@ -69,18 +102,28 @@ export async function procesarEntranteWhatsAppZernio(payload: unknown): Promise<
         where q.organization_id=c.organization_id and q.conversation_id=c.id and q.contact_id=c.contact_id))
     limit 2` : [];
   const hiloAutorizado = hilos.length === 1 && alcanceCobro(cred.organizationId, hilos[0]!.id);
-  const adjunto = hiloAutorizado && mediaId && /^[A-Za-z0-9_-]+$/.test(mediaId)
-    ? await descargarComprobante(cred.token, accountRef, mediaId) : null;
-  if (!entrada.text && !hiloAutorizado) throw new Error("Mensaje de WhatsApp no soportado");
-  const kind = adjunto?.mimeType === "application/pdf" ? "document" : "image";
+  const archivo = (multimedia || hiloAutorizado) && mediaId && /^[A-Za-z0-9_-]+$/.test(mediaId)
+    ? await descargarAdjunto(cred.token, accountRef, mediaId, hiloAutorizado ? MAX_COMPROBANTE : LIMITE_ADJUNTO) : null;
+  const nombre = multimedia ? candidato?.payload?.filename?.replace(/[\\/\x00-\x1f]/g, "_") ?? null : null;
+  const mimeRecibo = hiloAutorizado && archivo && archivo.archivo.length <= MAX_COMPROBANTE
+    ? mimeComprobante(archivo.archivo) : null;
+  const formato = mimeRecibo
+    ? { kind: mimeRecibo === "application/pdf" ? "document" as const : "image" as const, mimeType: mimeRecibo }
+    : multimedia && archivo && archivo.archivo.length <= LIMITE_ADJUNTO && candidato?.type
+      ? identificarAdjunto(archivo.archivo, archivo.mime, candidato.type, nombre) : null;
+  const adjunto = archivo && formato ? { archivo: archivo.archivo, ...formato } : null;
+  const texto = multimedia && entrada.text?.trim().toLowerCase() === "[unsupported message]" ? null : entrada.text;
+  const caption = (multimedia ? candidato?.payload?.caption : null) ?? texto;
+  if (!entrada.text && !hiloAutorizado && !multimedia) throw new Error("Mensaje de WhatsApp no soportado");
   await ingestInboundMessage({
     organizationId: cred.organizationId, identity: comercial.phone
       ? { ...entrada.identity, identity: comercial.phone, phone: comercial.phone, waUserId: null }
       : entrada.identity,
-    waMessageId: entrada.waMessageId, type: adjunto ? kind : "text",
-    text: entrada.text ?? (!adjunto ? "[Adjunto no disponible]" : null),
-    ...(adjunto && { media: { kind, ...adjunto, waMediaId: null, fileName: null, caption: entrada.text,
-      payload: { comprobanteZernio: true }, fetchStatus: "available" as const } }),
+    waMessageId: entrada.waMessageId, type: adjunto?.kind ?? "text",
+    text: caption ?? (!adjunto ? ADJUNTO_NO_DISPONIBLE : null),
+    ...(adjunto && { media: { ...adjunto, waMediaId: null, fileName: nombre, caption,
+      payload: mimeRecibo ? { comprobanteZernio: true } : { multimediaZernio: true },
+      fetchStatus: "available" as const } }),
     timestamp: entrada.timestamp, threadRef: entrada.threadRef,
     // Esta etapa solo habilita atención manual; Nea se integra después.
     omitirDespacho: true, conservarOrden: true,

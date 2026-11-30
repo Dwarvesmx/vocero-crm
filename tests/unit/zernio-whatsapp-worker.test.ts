@@ -9,6 +9,11 @@ vi.mock("@/lib/db", async (original) => ({ ...(await original<typeof import("@/l
 vi.mock("@/server/zernio/whatsapp-credenciales", () => ({ obtenerZernioWhatsAppPorOrg: vi.fn() }));
 vi.mock("@/server/zernio/whatsapp-envio", () => ({ enviarTextoWhatsAppZernio: vi.fn() }));
 vi.mock("@/server/events/bus", () => ({ publish: vi.fn() }));
+// La preparación de avisos consulta PostgreSQL y se prueba en el circuito aislado.
+vi.mock("@/server/comercial/notificaciones-pago", async (original) => ({
+  ...await original<typeof import("@/server/comercial/notificaciones-pago")>(),
+  prepararAvisosPago: vi.fn().mockResolvedValue(undefined),
+}));
 const cambios: Record<string, unknown>[] = [];
 const job = { handoffReason: null, sourceDispatchId: null, commercialRouteGeneration: null, id: "d1", organizationId: "org1", conversationId: "cv1", messageId: "msg1", accountRef: "cuenta1",
   threadRef: "hilo1", requestKey: "clave-estable", status: "procesando" as const, attempts: 1,

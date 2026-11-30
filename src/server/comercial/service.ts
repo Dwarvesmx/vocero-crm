@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { TransactionSql } from "postgres";
 import { getSql } from "@/lib/db";
-import { calcular, ComercialError, comandoSchema, enlaceSeguro, exigirAdmin, productoSchema,
+import { calcular, ComercialError, comandoSchema, enlaceSeguro, exigirAdmin, productoSchema, promocionVigente,
   type Actor, type Comando, type Producto, type Snapshot } from "./contracts";
 import { preguntaDeAviso, respuestaAvisoEnContexto, autorizacionAvisoNatural, referenciaAvisoExplicita, objetoAvisoNatural, coincideObjetoAviso } from "./consentimiento";
 import semilla from "./catalogo-v3.json";
@@ -13,6 +13,7 @@ import { idPedidoPilotoClip } from "./clip/pedido-piloto";
 import { metodosClipVerificados, organizacionClip } from "./clip/cliente";
 import { alcanceCobro, cobrosGenerales, aceptacionConPreferencia, importeDefinitivo, metodosPagoDisponibles, metodosPagoAutorizados } from "./metodos-pago";
 import { conciliarSpei } from "./spei";
+import { confirmaPreparacion } from "./intencion-cotizacion";
 
 export const comercialEnabled = () => process.env.COMERCIAL_V1_ENABLED === "true";
 function habilitado() { if (!comercialEnabled()) throw new ComercialError("no_disponible",404); }
@@ -26,8 +27,13 @@ async function contexto(sql: TransactionSql, actor: Actor, conversationId: strin
   return c;
 }
 async function catalogo(sql: TransactionSql, org: string) {
-  const rows = await sql`select data from comercial_catalogo where organization_id=${org} order by id`;
-  return rows.map(r => productoSchema.parse(r.data));
+  const rows = await sql`select c.data,f.revision,f.ficha from comercial_catalogo c
+    left join lateral (
+      select revision,data->'ficha' as ficha from comercial_ficha_revision
+      where organization_id=c.organization_id and producto_id=c.id and publicada_at is not null
+      order by revision desc limit 1
+    ) f on true where c.organization_id=${org} order by c.id`;
+  return rows.map(r => productoSchema.parse(r.ficha ? {...r.data, ficha:{...r.ficha, version:r.revision}} : r.data));
 }
 async function consentimiento(sql: TransactionSql, org:string, quote:string, version:number) {
   const [e]=await sql`select e.data,m.id as mensaje from comercial_evento e
@@ -185,7 +191,13 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
       join contact t on t.organization_id=q.organization_id and t.id=q.contact_id
       where r.organization_id=${actor.organizationId} and (${pedidoId ?? null}::text is null or p.id=${pedidoId ?? null})
       order by (r.estado='conciliado'),r.created_at desc limit 100` : [];
-    return { productos: actor.userId ? productos : productos.filter(p => p.activo), cotizaciones,
+    const fichas = actor.userId ? await sql`select producto_id, revision, data, publicada_at
+      from comercial_ficha_revision where organization_id=${actor.organizationId}
+      order by producto_id, revision desc` : undefined;
+    const ahora = new Date();
+    const consulta = productos.filter(p => p.activo).map(p => p.ficha
+      ? { ...p, ficha: { ...p.ficha, promocion: promocionVigente(p, ahora) } } : p);
+    return { productos: actor.userId ? productos : consulta, fichas, cotizaciones,
       ...(clipDisponible && { clipDisponible: true }), ...(general && { cobrosGenerales: true }),
       negociacionActiva, nuevoProyectoPendiente:Boolean(proyectoNuevo), pedidos: actor.userId ? pedidos : pedidos.map(p => ({ id:p.id,cotizacion_id:p.cotizacion_id,version:p.version,estado:p.estado,enlace:p.enlace,...(p.opcionesPago && { opcionesPago:p.opcionesPago }) })), eventos, versiones,
       ...(actor.userId && { verificacion }) };
@@ -247,7 +259,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
           const siguiente=productoSchema.parse(cambio.nuevo);
           await sql`insert into comercial_catalogo(organization_id,id,data) values(${actor.organizationId},${siguiente.id},${JSON.stringify(siguiente)}::text::jsonb)`;
           resultados.push({id:siguiente.id,antes:null,despues:siguiente});
-        } else if (anterior && estado?.estado === 'propuesto' && 'campos' in estado && estado.campos) {
+        } else if (anterior && !anterior.ficha && estado?.estado === 'propuesto' && 'campos' in estado && estado.campos) {
           const siguiente:Record<string,unknown>={...anterior};
           for(const campo of estado.campos) if(campo.estado==='propuesto') siguiente[campo.campo]=campo.despues;
           if(JSON.stringify(siguiente)!==JSON.stringify(anterior)){
@@ -260,9 +272,43 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       result={cambios:resultados,vista};
     } else if (cmd.action === "catalogo") {
       exigirAdmin(actor);
+      const actual = (await catalogo(sql,actor.organizationId)).find(p => p.id === cmd.producto.id);
+      if (actual?.ficha || cmd.producto.ficha) throw new ComercialError("usa_revision_ficha");
       await sql`insert into comercial_catalogo(organization_id,id,data) values(${actor.organizationId},${cmd.producto.id},${JSON.stringify(cmd.producto)}::text::jsonb)
         on conflict(organization_id,id) do update set data=excluded.data,updated_at=now()`;
       result = { producto: cmd.producto.id };
+    } else if (cmd.action === "ficha_borrador" || cmd.action === "ficha_publicar") {
+      exigirAdmin(actor);
+      const org = actor.organizationId;
+      const id = cmd.action === "ficha_borrador" ? cmd.producto.id : cmd.productoId;
+      const [ultima] = await sql`select revision,data,publicada_at from comercial_ficha_revision
+        where organization_id=${org} and producto_id=${id} order by revision desc limit 1`;
+      if (cmd.action === "ficha_borrador") {
+        const revision = Number(ultima?.revision ?? 0) + 1;
+        await sql`insert into comercial_ficha_revision(organization_id,producto_id,revision,data)
+          values(${org},${id},${revision},${JSON.stringify(cmd.producto)}::jsonb)`;
+        result = { producto: id, revision, publicada: false };
+      } else {
+        if (!ultima || ultima.revision !== cmd.revision || ultima.publicada_at) throw new ComercialError("revision_ficha_no_vigente");
+        const p = productoSchema.required({ficha:true}).parse(ultima.data);
+        const ficha = p.ficha;
+        if ((p.precioEstado === "aprobado" && (p.unico === null || p.mensual === null)) ||
+          (p.precioEstado === "pendiente" && (p.unico !== null || p.mensual !== null)) ||
+          (ficha.independiente && (p.tipo !== "extra" || p.precioEstado !== "aprobado")) ||
+          (ficha.promocion && (p.precioEstado !== "aprobado" || Date.parse(ficha.promocion.desde) >= Date.parse(ficha.promocion.hasta) ||
+            ficha.promocion.descuento > Math.min(p.unico ?? 0, ficha.independiente?.unico ?? Infinity))))
+          throw new ComercialError("condiciones_ficha_invalidas",422);
+        const existentes = await catalogo(sql,org);
+        if ([...ficha.incluyeIds, ...p.compatibles].some(ref => ref === id || !existentes.some(item => item.id === ref && item.activo)))
+          throw new ComercialError("referencia_ficha_invalida",422);
+        // El catálogo base conserva el contrato que leen las imágenes anteriores.
+        const datosBase = productoSchema.omit({ficha:true}).strip().parse(p);
+        await sql`insert into comercial_catalogo(organization_id,id,data) values(${org},${id},${JSON.stringify(datosBase)}::jsonb)
+          on conflict(organization_id,id) do update set data=excluded.data,updated_at=now()`;
+        await sql`update comercial_ficha_revision set publicada_at=now()
+          where organization_id=${org} and producto_id=${id} and revision=${cmd.revision}`;
+        result = { producto: id, revision: cmd.revision, publicada: true };
+      }
     } else {
       let q: Record<string, unknown> | undefined;
       if (cmd.action === 'preparar' && !actor.userId) {
@@ -304,7 +350,15 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
           const [vigente]=await sql`select created_at from comercial_version where organization_id=${actor.organizationId} and cotizacion_id=${String(q.id)} and version=${Number(q.version)}`;
           if(!vigente || new Date(origen.created_at).getTime()<new Date(vigente.created_at).getTime())throw new ComercialError('mensaje_anterior_a_version',422);
           if(/^(s[ií]|ok|vale|de acuerdo|s[ií][,\s]+av[ií]same)[.!\s]*$/iu.test(String(origen.text).trim()))throw new ComercialError('cambio_alcance_no_acreditado',422);
-        }else if(!/cotiz|contrat|presupuesto|quiero|necesito|solicito/iu.test(String(origen.text)))throw new ComercialError('falta_solicitud_comercial',422);
+        } else if(!/cotiz|contrat|presupuesto|quiero|necesito|solicito/iu.test(String(origen.text))) {
+          const [previo] = !todas.length ? await sql`select direction,text,status,ai_generated from message
+            where organization_id=${actor.organizationId} and conversation_id=${cmd.conversationId}
+            and scope_kind='commercial' and created_at < ${origen.created_at}
+            order by created_at desc, id desc limit 1` : [];
+          if (previo?.direction !== "out" || !previo.ai_generated ||
+            !["sent","delivered","read"].includes(previo.status) || !confirmaPreparacion(String(origen.text ?? ""), String(previo.text ?? "")))
+            throw new ComercialError("falta_solicitud_comercial",422);
+        }
       }
       if (cmd.action !== "preparar") {
         [q] = await sql`select * from comercial_cotizacion where organization_id=${actor.organizationId} and id=${cmd.cotizacionId} and conversation_id=${cmd.conversationId} for update`;

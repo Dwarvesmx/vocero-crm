@@ -530,7 +530,8 @@ export async function ingestInboundMessage(input: {
           const archivo = input.media.archivo, id = newId("mediaAsset");
           const storagePath = await saveMediaFile(organizationId, id, archivo, input.media.mimeType ?? undefined);
           [adjuntoPersistido] = await tx.insert(schema.mediaAsset).values({ id, organizationId, kind: input.media.kind,
-            mimeType: input.media.mimeType, caption: input.media.caption, payload: input.media.payload, storagePath,
+            mimeType: input.media.mimeType, caption: input.media.caption, fileName: input.media.fileName,
+            payload: input.media.payload, storagePath,
             fileSize: archivo.length, fetchStatus: "available" }).returning();
           await tx.update(schema.message).set({ mediaAssetId: id }).where(eq(schema.message.id, rows[0].id));
           rows[0].mediaAssetId = id;

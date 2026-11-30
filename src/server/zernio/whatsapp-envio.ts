@@ -23,16 +23,36 @@ function parametrosCompatibles(componentes: z.infer<typeof plantillas>["template
 }
 
 /** Una solicitud: solo el llamador puede decidir reintentar con la misma clave. */
-export async function enviarTextoWhatsAppZernio(input: {
+type DestinoWhatsAppZernio = {
   token: string;
   cuentaAutorizada: string;
   conversationId: string;
-  texto: string;
   idempotencyKey: string;
-  plantilla?: { nombre: string; idioma: string; parametros: string[] };
+};
+
+export async function enviarTextoWhatsAppZernio(input: DestinoWhatsAppZernio & {
+  texto: string; plantilla?: { nombre: string; idioma: string; parametros: string[] };
+}): Promise<string> {
+  return enviarWhatsAppZernio(input);
+}
+
+/** Adaptador de laboratorio. El worker comercial todavía solo entrega texto. */
+export async function enviarNotaWhatsAppZernioDev(input: DestinoWhatsAppZernio & {
+  attachmentUrl: string;
+}): Promise<string> {
+  if (process.env.NODE_ENV === "production" || process.env.ZERNIO_DEV_VOICE_OUTBOUND !== "true")
+    throw new Error("Voz saliente disponible solo en laboratorio");
+  const url = new URL(input.attachmentUrl);
+  if (url.protocol !== "https:" || url.username || url.password || url.hash || !/\.ogg$/i.test(url.pathname))
+    throw new Error("URL de nota de voz inválida");
+  return enviarWhatsAppZernio({ ...input, texto: "", nota: url.href });
+}
+
+async function enviarWhatsAppZernio(input: DestinoWhatsAppZernio & {
+  texto: string; plantilla?: { nombre: string; idioma: string; parametros: string[] }; nota?: string;
 }): Promise<string> {
   if (!input.token || !input.cuentaAutorizada || !input.conversationId ||
-      !input.texto || !input.idempotencyKey) {
+      !(input.texto || input.nota) || !input.idempotencyKey) {
     throw new Error("Faltan datos obligatorios para enviar por Zernio");
   }
   let data: unknown;
@@ -52,7 +72,8 @@ export async function enviarTextoWhatsAppZernio(input: {
         headers: { "Idempotency-Key": input.idempotencyKey },
         body: { accountId: input.cuentaAutorizada, ...(input.plantilla ? {
           templateName: input.plantilla.nombre, templateLanguage: input.plantilla.idioma, templateParams: input.plantilla.parametros,
-        } : { message: input.texto }) } }
+        } : input.nota ? { attachmentType: "audio", attachmentUrl: input.nota, voiceNote: true }
+          : { message: input.texto }) } }
     );
   } catch (error) {
     const status = error instanceof MetaApiError ? error.status : 0;

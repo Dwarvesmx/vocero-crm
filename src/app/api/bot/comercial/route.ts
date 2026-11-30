@@ -1,10 +1,21 @@
+import { randomUUID } from "node:crypto";
 import { apiError, parseBody } from "@/lib/api";
 import { requireBotKey } from "@/server/bot/auth";
 import { getSql } from "@/lib/db";
-import { comandoSchema, type Actor } from "@/server/comercial/contracts";
+import { ComercialError, comandoSchema, type Actor } from "@/server/comercial/contracts";
 import { comercialEjecutar, comercialEnabled, comercialLeer } from "@/server/comercial/service";
 import { comercialError } from "@/server/comercial/http";
 export const dynamic = "force-dynamic";
+const camposDeTraza = new Set(["action", "requestKey", "conversationId", "cotizacionId", "version",
+  "propuesta", "conceptos", "productoId", "cantidad", "baseId", "cobertura", "inicioMes", "pendientes",
+  "descripcion", "solicitud", "mensajeOrigenId", "mensajeAvisoId", "mensajeId", "dispatchId",
+  "nuevaNegociacion", "actualizarAlcance"]);
+function trazarRechazo(respuesta: Response, codigo: string, etapa: string, campos?: string[]) {
+  const id = randomUUID();
+  respuesta.headers.set("X-Comercial-Trace-Id", id);
+  console.info(JSON.stringify({ evento:"comercial_rechazo", id, http:422, codigo, etapa, campos }));
+  return respuesta;
+}
 async function guard(req: Request, conversationId: string): Promise<Actor | Response> {
   if (!comercialEnabled() || process.env.COMERCIAL_BOT_ENABLED !== "true") return apiError(404,"not_found","No disponible");
   const key = requireBotKey(req); if (key) return key;
@@ -26,9 +37,22 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   // Autenticar antes de parsear o consultar recursos.
   const actor = await guard(req,"pending"); if (actor instanceof Response) return actor;
-  const body = await parseBody(req,comandoSchema); if (!body.ok) return body.response;
+  const body = await parseBody(req,comandoSchema);
+  if (!body.ok) {
+    const campos = body.issues.slice(0, 12).map(issue => {
+      const ruta = issue.path.map(p => typeof p === "number" ? "[]" :
+        typeof p === "string" && camposDeTraza.has(p) ? p : "campo").join(".");
+      return `${issue.code}:${ruta || "body"}`;
+    });
+    return trazarRechazo(body.response, "invalid_body", body.issues.length ? "contrato" : "json", campos);
+  }
   if (!("conversationId" in body.data)) return apiError(403,"sin_permiso","Operación no permitida");
   actor.conversationId = body.data.conversationId;
   try { return Response.json(await comercialEjecutar(actor,body.data)); }
-  catch(e) { return comercialError(e); }
+  catch(e) {
+    const respuesta = comercialError(e);
+    return e instanceof ComercialError && e.status === 422
+      ? trazarRechazo(respuesta, e.code, "dominio")
+      : respuesta;
+  }
 }

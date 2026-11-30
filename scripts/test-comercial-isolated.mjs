@@ -41,8 +41,8 @@ try{
   await migrate(drizzle(sql),{migrationsFolder:base}); // Migrador del código anterior: sin downgrade.
   const [count]=await sql`select count(*)::int as n from drizzle.__drizzle_migrations`;
   const [sentinel]=await sql`select name from organization where id='sentinela'`;
-  if(count.n!==48||sentinel.name!=="Registro previo sintético")throw Error("Migración no conserva base");
-  console.log("Migración a 0047 aplicada y reejecutada; migrador anterior compatible; journal 48, fila previa conservada.");
+  if(count.n!==journal.entries.length||sentinel.name!=="Registro previo sintético")throw Error("Migración no conserva base");
+  console.log(`Última migración aplicada y reejecutada; journal ${count.n}, fila previa conservada.`);
  }finally{await sql.end();}
  if(process.argv.includes("--inc01-diagnostico")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","Diagnóstico focalizado INC-01"],local);
@@ -55,6 +55,8 @@ try{
    ALLOWED_WA_IDS:"525500000001",TESTER_WA_IDS:general?"525500000009":"",
    NEA_COMERCIAL_PATH:process.env.NEA_COMERCIAL_PATH??"../nea-catalogo-consolidado",
    APP_BASE_URL:"http://127.0.0.1:55548",ZERNIO_BASE_URL:"http://127.0.0.1:55548/provider",
+   OPENROUTER_MODEL:"z-ai/glm-5.3-flash",OPENROUTER_API_TOKEN:"synthetic-provider-only",
+   OPENROUTER_BASE_URL:"http://127.0.0.1:55548/openrouter",
    BRAIN_DISPATCH_URL:"http://127.0.0.1:55549/vocero/dispatch",ZERNIO_WHATSAPP_ENABLED:"true",
    ZERNIO_NEA_DISPATCH_ENABLED:"true",ZERNIO_NEA_RESPONSE_ID_ENABLED:"true",ZERNIO_NEA_AUTO_ENABLED:"true",
    CIRCUITO_PYTHON:resolve(process.env.CIRCUITO_PYTHON??"../tmp/nea-test-venv/Scripts/python.exe"),
@@ -69,7 +71,8 @@ try{
   // Base nueva de UI, auth real. No comparte prospectos con los tests del dominio.
   const create=postgres(dsn,{max:1,onnotice(){}});
   await create`create database comercial_ui`;await create.end();
-  const ui={...local,DATABASE_URL:dsn.replace("/postgres","/comercial_ui"),COMERCIAL_BOT_ORG_ID:"disabled-for-ui",CLIP_TEST:process.argv.includes("--clip")?"1":"0"};
+  const ui={...local,DATABASE_URL:dsn.replace("/postgres","/comercial_ui"),COMERCIAL_BOT_ORG_ID:"disabled-for-ui",
+     CLIP_TEST:process.argv.includes("--clip")?"1":"0",MOTO_ONLY:process.argv.includes("--moto-ui")?"1":"0"};
   const dbui=postgres(ui.DATABASE_URL,{max:1,onnotice(){},connection:{TimeZone:"UTC"}});
   try{await migrate(drizzle(dbui),{migrationsFolder:resolve("drizzle")});}finally{await dbui.end();}
   const logPath=join(dir,"next-local.log"),logFd=openSync(logPath,"a");

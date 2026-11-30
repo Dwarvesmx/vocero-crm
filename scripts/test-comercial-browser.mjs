@@ -77,11 +77,18 @@ try{
    console.log("Panel Clip, retorno y cobro manual probados en Chrome con datos sintéticos, a 1440 y 390 px.");
  } else {
  await page.goto(origin+"/comercial");await page.getByRole("heading",{name:"Comercial",exact:true}).waitFor();
+ await page.getByRole("button",{name:"Catálogo y extras",exact:true}).click();
  const loaded=page.waitForResponse(r=>r.url().endsWith("/api/comercial")&&r.request().method()==="POST");
  await page.getByRole("button",{name:"Cargar catálogo V3"}).click();const seed=await loaded;assert.equal(seed.status(),200,await seed.text());await page.getByRole("button",{name:"Editar tarjeta",exact:true}).waitFor();
  await page.getByRole("button",{name:"Editar web",exact:true}).click();
  await page.getByLabel("Autorización de precio").selectOption("aprobado");
- await page.getByRole("button",{name:"Guardar concepto",exact:true}).click();await page.getByRole("button",{name:"Guardar concepto",exact:true}).waitFor({state:"hidden"});
+ await page.getByLabel("Familia",{exact:true}).selectOption("presencia_digital");
+ await page.getByRole("button",{name:"Guardar borrador",exact:true}).click();
+ await page.getByRole("button",{name:"Aprobar y publicar v1",exact:true}).waitFor();
+ assert.equal((await sql`select data->>'precioEstado' as estado from comercial_catalogo where organization_id=${org} and id='web'`)[0].estado,"orientativo");
+ await page.getByRole("button",{name:"Aprobar y publicar v1",exact:true}).click();
+ await page.getByText(/Página web · v1 · Publicada/).waitFor();
+ if(process.env.MOTO_ONLY!=="1"){
  await page.getByRole("button",{name:"Cotizaciones y aprobaciones",exact:true}).click();
  await page.getByLabel("Conversación",{exact:true}).fill("ui-conv");await page.getByLabel("Producto",{exact:true}).selectOption("web");
  let perdido=false;const keys=[];
@@ -116,12 +123,15 @@ try{
  const dir=resolve("../tmp/comercial-evidencia");mkdirSync(dir,{recursive:true});
  for(const viewport of [{width:1440,height:1000},{width:390,height:844}]){await page.setViewportSize(viewport);await page.screenshot({path:resolve(dir,`comercial-${viewport.width}.png`),fullPage:true});}
  }
+ }
  // Sesión real member: lectura, escritura y página administrativa denegadas.
  await sql`update member set role='member' where user_id=${member.user_id}`;
  const forbidden=await context.request.get(origin+"/api/comercial");assert.equal(forbidden.status(),403);
  const denied=await context.request.post(origin+"/api/comercial",{headers:{origin},data:{action:"sembrar",requestKey:"member-denied"}});assert.equal(denied.status(),403);
  const csrf=await context.request.post(origin+"/api/comercial",{headers:{origin:"https://evil.example.com"},data:{action:"sembrar",requestKey:"csrf-denied"}});assert.equal(csrf.status(),403);
  const anonymous=await browser.newContext();assert.equal((await anonymous.request.get(origin+"/api/comercial")).status(),401);await anonymous.close();
- assert.deepEqual(errors,[]);if(process.env.CLIP_TEST!=="1")console.log("UI real: catálogo → aprobación v2 → aceptación → contratación → enlace → pago con evidencia; permisos/CSRF y capturas 1440/390 aprobados.");
+ assert.deepEqual(errors,[]);
+ if(process.env.MOTO_ONLY==="1")console.log("UI real: borrador y publicación de ficha MOTO-01, permisos y CSRF aprobados.");
+ else if(process.env.CLIP_TEST!=="1")console.log("UI real: catálogo → aprobación v2 → aceptación → contratación → enlace → pago con evidencia; permisos/CSRF y capturas 1440/390 aprobados.");
  await context.close();
 }finally{await browser.close();await sql.end();}

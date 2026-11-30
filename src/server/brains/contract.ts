@@ -142,23 +142,25 @@ export function armarEvento(datos: {
       displayName: datos.contact.displayName,
       identity: datos.contact.identity,
     },
-    messages: datos.messages.map(mensajeDelEvento),
+    messages: datos.messages.map(m => mensajeDelEvento(m, datos.conversation.id)),
     firstMessageAt: datos.firstMessageAt.toISOString(),
     lastMessageAt: datos.lastMessageAt.toISOString(),
   };
 }
 
-function mensajeDelEvento(m: MensajeParaEvento): MensajeDelEvento {
+function mensajeDelEvento(m: MensajeParaEvento, conversationId: string): MensajeDelEvento {
+  const local = m.media?.payload && typeof m.media.payload === "object" &&
+    "multimediaZernio" in m.media.payload && m.media.payload.multimediaZernio === true;
   const evento: MensajeDelEvento = {
     id: m.id,
     at: m.createdAt.toISOString(),
     type: m.type,
     text: m.text,
-    mediaId: m.media?.waMediaId ?? null,
+    mediaId: local ? `zernio.${conversationId}.${m.id}` : m.media?.waMediaId ?? null,
   };
   // Sin algo que descargar, `mimeType` y `caption` no dicen nada: una
   // ubicación o una tarjeta de contacto no tienen media id.
-  if (m.media?.waMediaId) {
+  if (m.media && evento.mediaId) {
     evento.mimeType = m.media.mimeType;
     evento.caption = m.media.caption;
     // 031 — Las llaves nuevas van SOLO cuando aplican, y siempre después de

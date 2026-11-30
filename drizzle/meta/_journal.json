@@ -337,6 +337,13 @@
       "when": 1795488805479,
       "tag": "0047_comercial_cobro_paralelo",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1795910400000,
+      "tag": "0048_comercial_fichas",
+      "breakpoints": true
     }
   ]
 }

@@ -40,7 +40,7 @@ export function withAuth<Args extends unknown[]>(
 export async function parseBody<T>(
   req: Request,
   schema: z.ZodType<T>
-): Promise<{ ok: true; data: T } | { ok: false; response: Response }> {
+): Promise<{ ok: true; data: T } | { ok: false; response: Response; issues: readonly z.ZodIssue[] }> {
   let raw: unknown;
   try {
     raw = await req.json();
@@ -48,6 +48,7 @@ export async function parseBody<T>(
     return {
       ok: false,
       response: apiError(422, "invalid_body", "El body debe ser JSON válido"),
+      issues: [],
     };
   }
   const parsed = schema.safeParse(raw);
@@ -58,6 +59,7 @@ export async function parseBody<T>(
     return {
       ok: false,
       response: apiError(422, "invalid_body", detail),
+      issues: parsed.error.issues,
     };
   }
   return { ok: true, data: parsed.data };

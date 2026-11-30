@@ -20,7 +20,14 @@ const eventoSchema = z.object({
     platform: z.literal("whatsapp"),
     direction: z.enum(["incoming", "outgoing"]),
     text: z.string().nullable().default(null),
-    attachments: z.array(z.object({ type: z.string().optional(), payload: z.object({ id: z.string().max(150).optional() }).optional() })).max(20).optional(),
+    attachments: z.array(z.object({
+      type: z.string().optional(),
+      payload: z.object({
+        id: z.string().max(150).optional(),
+        filename: z.string().max(255).nullish().catch(null),
+        caption: z.string().max(4096).nullish().catch(null),
+      }).nullish(),
+    })).max(20).optional(),
     sentAt: z.string().datetime({ offset: true }),
     source: z.string().optional(),
     sender: z.object({

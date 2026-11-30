@@ -20,6 +20,9 @@ import * as messages from '@/app/api/bot/messages/route';
 import * as typing from '@/app/api/bot/typing/route';
 import * as handoff from '@/app/api/bot/handoff/route';
 import * as knowledge from '@/app/api/bot/knowledge/route';
+import * as botMedia from '@/app/api/bot/media/[mediaId]/route';
+import * as proxyIA from '@/app/api/bot/llm/[...ruta]/route';
+import { purgarAdjuntosZernio } from '@/server/zernio/whatsapp-retencion';
 import * as webhook from '@/app/api/webhooks/zernio-whatsapp/route';
 import { idPedidoPilotoClip } from '@/server/comercial/clip/pedido-piloto';
 import * as webhookClip from '@/app/api/webhooks/clip/route';
@@ -55,6 +58,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
   const revision=(cwd:string)=>execFileSync('git',['rev-parse','HEAD'],{cwd,windowsHide:true,encoding:'utf8'}).trim();
   const report:Record<string,unknown>={estado:'BLOQUEADO',fecha:new Date().toISOString(),fuentes:{vocero:revision(resolve('.')),nea:revision(neaPath)},entorno:'PostgreSQL 16 local descartable, datos sintéticos',simulaciones:['Respuestas HTTP OpenRouter','Aceptación HTTP y ACK firmado de Zernio',...(pruebaClip?['Clip Checkout, pagos y reembolsos']:[])],calls,sends,checks};
   let cookie='',org='',conv='',quote='',phase='informacion',modelStep=0,child:ReturnType<typeof spawn>|undefined,childLog='';
+  let adjuntoEsperado="", transcripciones=0;
   let resetInvocado=false;
   const routes:Record<string,Record<string,unknown>>={
     '/api/comercial':comercial,'/api/bot/comercial':botComercial,'/api/bot/context':context,
@@ -104,9 +108,50 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     }
     return realFetch(input,init);
   });
-  function modelReply(body:{messages:{role:string;content:string}[]}) {
+  function modelReply(body:{model:string;messages:{role:string;content:string}[]}) {
     const tool=(name:string,args:Record<string,unknown>)=>({role:'assistant',content:null,tool_calls:[{id:`${phase}-${modelStep}`,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+    if(body.model==='fixture-es-mx'){
+      expect(body.messages[0]?.content).toEqual(expect.arrayContaining([
+        expect.objectContaining({type:'input_audio',input_audio:{data:expect.stringMatching(/^UklGR/),format:'wav'}}),
+      ]));
+      transcripciones++;
+      return {role:'assistant',content:'El menú incluye flanes de vainilla.'};
+    }
     modelStep++;
+    if(phase==='formatos_media'){
+      const entrada=body.messages.findLast(m=>m.role==='user')?.content;
+      if(adjuntoEsperado.startsWith("data:"))
+        expect(entrada).toEqual(expect.arrayContaining([expect.objectContaining({
+          type:'image_url',image_url:{url:expect.stringContaining(adjuntoEsperado)},
+        })]));
+      else expect(entrada).toContain(adjuntoEsperado);
+      return {role:'assistant',content:adjuntoEsperado.startsWith("data:")?'Recibí la imagen para revisarla.':`Del archivo recuperé: ${adjuntoEsperado}.`};
+    }
+    if(phase==='continuidad_media'){
+      expect(body.messages.filter(m=>m.role==='user').map(m=>m.content).join(' ')).toContain('flanes de vainilla');
+      return {role:'assistant',content:'Los flanes de vainilla se pueden agrupar en postres fríos.'};
+    }
+    if(phase==='presupuesto_normal') return {role:'assistant',content:'El catálogo muestra tus postres por categorías y permite que tus clientes consulten cada ficha por WhatsApp. Podemos revisar cuáles fotos y descripciones ya tienes para facilitar la preparación.'};
+    if(phase==='presupuesto_agotado') throw Error('El proveedor no debe recibir solicitudes sin cupo');
+    if(phase==='multimedia'){
+      const entrada=body.messages.findLast(m=>m.role==='user')?.content;
+      expect(entrada).toEqual(expect.arrayContaining([
+        expect.objectContaining({type:'text',text:expect.stringContaining('Mi menú de ejemplo')}),
+        expect.objectContaining({type:'image_url',image_url:{url:expect.stringMatching(/^data:image\/png;base64,/)} }),
+      ]));
+      return {role:'assistant',content:'Recibí el menú de ejemplo. Puedo ayudarte a organizar sus categorías.'};
+    }
+    if(phase==='rechazo_cotizacion'){
+      if(modelStep===6 || modelStep===8)
+        return {role:'assistant',content:'Puedo ayudarte a organizar los servicios por categoría.'};
+      return tool('comercial_preparar',{conceptos:[{productoId:'catalogo',cantidad:1}]});
+    }
+    if(phase==='oferta_cotizacion')
+      return {role:'assistant',content:'¿Quieres que te prepare una cotización para tu catálogo de postres?'};
+    if(phase==='cotizacion_confirmada'){
+      if(modelStep===1) return tool('comercial_preparar',{conceptos:[{productoId:'catalogo',cantidad:1}]});
+      return {role:'assistant',content:'Preparé la cotización de tu catálogo de postres.'};
+    }
     if(phase==='reset_cliente') return {role:'assistant',content:'Puedo ayudarte con tus servicios. ¿Qué te gustaría consultar?'};
     if(phase==='cotizacion'){
       if(modelStep===1)return tool('comercial_preparar',{conceptos:[{productoId:'citas',cantidad:1}],especial:'Lavandería: servicios, precios y solicitudes de cita dentro del paquete base'});
@@ -141,14 +186,28 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
       const raw=Buffer.concat(chunks).toString(),path=new URL(origin+req.url).pathname;
       const headers=new Headers();for(const [k,v] of Object.entries(req.headers))if(v)headers.set(k,Array.isArray(v)?v.join(','):v);
-      if(path==='/openrouter/chat/completions'){
+      if(path==='/openrouter/v1/chat/completions'){
+        expect(headers.get('authorization')).toBe('Bearer synthetic-provider-only');
         const answer=modelReply(JSON.parse(raw));res.writeHead(200,{'content-type':'application/json'});
-        res.end(JSON.stringify({id:'synthetic-completion',object:'chat.completion',created:1,model:'z-ai/glm-5.3-flash',choices:[{index:0,message:answer,finish_reason:'tool_calls' in answer?'tool_calls':'stop'}]}));return;
+        res.end(JSON.stringify({id:'synthetic-completion',object:'chat.completion',created:1,model:'z-ai/glm-5.3-flash',choices:[{index:0,message:answer,finish_reason:'tool_calls' in answer?'tool_calls':'stop'}],
+          ...(phase==='presupuesto_normal'&&{usage:{prompt_tokens:8,completion_tokens:2,total_tokens:10,cost:0.0002}})}));return;
       }
       if(path.startsWith('/provider/')){
         expect(headers.get('authorization')).toBe('Bearer synthetic-provider-token');
         if(path==='/provider/whatsapp/media/recibo-dev'){
           res.writeHead(200,{'content-type':'application/pdf'});res.end('%PDF-1.4\nDocumento sintético aislado.');return;
+        }
+        if(path==='/provider/whatsapp/media/menu-dev'){
+          expect(new URL(origin+req.url).searchParams.get('accountId')).toBe('cuenta-circuito');
+          res.writeHead(200,{'content-type':'image/png'});
+          res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jqVUAAAAASUVORK5CYII=','base64'));return;
+        }
+        if(path.startsWith('/provider/whatsapp/media/fixture-')){
+          const archivo=path.slice(path.indexOf('fixture-')+'fixture-'.length).replace('_','.');
+          const prueba=await fetch('http://127.0.0.1:55549/fixture/media/'+archivo);
+          expect(prueba.status).toBe(200);
+          res.writeHead(200,{'content-type':prueba.headers.get('content-type')!});
+          res.end(Buffer.from(await prueba.arrayBuffer()));return;
         }
         if(path==='/provider/whatsapp/templates'){
           const text=plantillaCompatible?'Confirmamos tu pago por {{1}}.':'Confirmamos {{1}} por {{2}}.';
@@ -156,7 +215,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
         }
         if(req.method==='POST'){
           const requestKey=headers.get('idempotency-key');expect(requestKey).toBeTruthy();
-          expect(path).toMatch(/^\/provider\/inbox\/conversations\/hilo-(?:circuito|admin|general-[34])\/messages$/);
+          expect(path).toMatch(/^\/provider\/inbox\/conversations\/hilo-(?:circuito|admin|general-[345])\/messages$/);
           const payload=JSON.parse(raw);expect(payload.accountId).toBe('cuenta-circuito');expect(payload.message ?? payload.templateName).toBeTruthy();
           let send=sends.find(s=>s.requestKey===requestKey);
           if(!send){send={requestKey,id:`wamid-salida-${sends.length+1}`,attempts:0,path,plantilla:payload.templateName};sends.push(send);}
@@ -173,6 +232,10 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       const response=await framework.context!.run(headers,async()=>{
         if(path.startsWith('/api/auth/'))return getAuth().handler(request);
         if(path==='/api/bot/reset'){resetInvocado=true;return Response.json({ok:true});}
+        if(path==='/api/bot/llm/chat/completions')
+          return proxyIA.POST(request,{params:Promise.resolve({ruta:['chat','completions']})});
+        if(path.startsWith('/api/bot/media/'))
+          return botMedia.GET(request,{params:Promise.resolve({mediaId:path.split('/').at(-1)!})});
         const handler=routes[path]?.[req.method??'GET'] as ((r:Request)=>Promise<Response>)|undefined;
         if(!handler)throw Error('Ruta sin puente: '+path);
         if(pruebaClip && !pruebaConcurrente && path==='/api/bot/comercial' && req.method==='POST' &&
@@ -186,6 +249,10 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
         }
         return handler(request);
       });
+      if(path.startsWith('/api/bot/media/')){
+        res.writeHead(response.status,Object.fromEntries(response.headers));
+        res.end(Buffer.from(await response.arrayBuffer()));return;
+      }
       const text=await response.text();
       if(path==='/api/bot/comercial'||path==='/api/bot/messages'){
         const input=raw?JSON.parse(raw):{};const output=JSON.parse(text);
@@ -469,10 +536,11 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
             from comercial_version where cotizacion_id=${origenCotizacion}`;
           return id;
         }
-        function otroCliente(i:3|4,id:string,texto:string) {
+        function otroCliente(i:3|4|5,id:string,texto:string) {
           const base=envelope(id,texto);
           const hilo='hilo-general-'+i;
-          return {...base,conversation:{id:hilo},message:{...base.message,conversationId:hilo,sender:{phoneNumber:'+52550000000'+(i+5)}}};
+          return {...base,conversation:{id:hilo},message:{...base.message,conversationId:hilo,
+            sender:{phoneNumber:'+5255000000'+String(i+5).padStart(2,'0')}}};
         }
         async function primeraEntrada(i:3|4, fase='informacion') {
           const telefono='52550000000'+(i+5);
@@ -636,6 +704,98 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
         expect((await enviar({action:'clip_enlace',conversationId:'conv-extranjera',cotizacionId:quote,mensajeId:'no',dispatchId:'no'})).status).toBe(404);
         expect({...process.env}).toEqual(entornoInicial);
         expect(clipPosts).toBe(7);
+        process.env.ZERNIO_NEA_MEDIA_ENABLED='true';
+        phase='multimedia';
+        conv='';
+        const menu=otroCliente(5,'luk-as01-menu','Mi menú de ejemplo');
+        const adjunto={...menu,message:{...menu.message,
+          attachments:[{type:'image',payload:{id:'menu-dev',filename:'menu.png'}}]}};
+        await turn(adjunto);
+        await inbound(adjunto);
+        const [asset]=await sql`select m.id,a.file_name from message m join media_asset a on a.id=m.media_asset_id
+          where m.organization_id=${org} and m.wa_message_id=${menu.message.platformMessageId}`;
+        expect(asset?.file_name).toBe('menu.png');
+        const otroHilo=await fetch(origin+'/api/bot/media/zernio.'+clienteTres+'.'+asset!.id,{headers:{'x-api-key':key}});
+        expect(otroHilo.status).toBe(404);
+        const sinLlave=await fetch(origin+'/api/bot/media/zernio.'+conv+'.'+asset!.id);
+        expect(sinLlave.status).toBe(401);
+        expect(await sql`select id from dispatch where message_ids ? ${asset!.id}`).toHaveLength(1);
+        const formatos = [
+          ['menu.jpg','image','data:image/jpeg;base64,'],
+          ['productos.jpg','image','data:image/jpeg;base64,'],
+          ['pedido.pdf','document','Tartaleta Cascabel'],
+          ['escaneo.pdf','document','data:image/png;base64,'],
+          ['pedido.docx','document','Bizcocho Centella'],
+          ['pedido.xlsx','document','Macaron Lucero'],
+          ['lista.csv','document','Galleta Verderon'],
+          ['aviso.txt','document','Pedido Mirasol'],
+          ['voz.ogg','audio','flanes de vainilla'],
+        ] as const;
+        phase='formatos_media';
+        for (const [nombre,tipo,esperado] of formatos) {
+          adjuntoEsperado=esperado;
+          const prueba=otroCliente(5,'luk-as01-'+nombre,'');
+          await turn({...prueba,message:{...prueba.message,attachments:[{type:tipo,payload:{id:'fixture-'+nombre.replace('.','_'),filename:nombre}}]}} as ReturnType<typeof envelope>);
+        }
+        expect(transcripciones).toBe(1);
+        phase='continuidad_media';
+        await turn(otroCliente(5,'luk-as01-continuidad','¿Cómo organizo el producto de la nota?'));
+        phase='rechazo_cotizacion';
+        const antes=calls.length;
+        const cotizacionesAntes=await sql`select count(*)::int as n from comercial_cotizacion`;
+        await turn(otroCliente(5,'luk-as01-respuesta','Sii por favor'));
+        expect(calls.slice(antes).filter(c=>c.status===422&&c.action==='preparar')).toMatchObject([{code:'falta_solicitud_comercial'}]);
+        expect(checks.at(-1)?.respuesta).toMatch(/no quedó confirmado/);
+        expect(await sql`select count(*)::int as n from comercial_cotizacion`).toEqual(cotizacionesAntes);
+        const productos=(await request('/api/comercial',undefined,true)).productos;
+        const producto=productos.find((p:{id:string})=>p.id==='catalogo');
+        const ficha={...producto,precioEstado:'aprobado',unico:249000,mensual:0,ficha:{familia:'comercio',incluyeIds:[]}};
+        const borrador=await admin({action:'ficha_borrador',producto:ficha});
+        let lectura=await request('/api/bot/comercial?conversationId='+conv);
+        expect(lectura.fichas).toBeUndefined();
+        expect(lectura.productos.find((p:{id:string})=>p.id==='catalogo').ficha).toBeUndefined();
+        await admin({action:'ficha_publicar',productoId:'catalogo',revision:borrador.revision});
+        lectura=await request('/api/bot/comercial?conversationId='+conv);
+        expect(lectura.productos.find((p:{id:string})=>p.id==='catalogo')).toMatchObject({precioEstado:'aprobado',ficha:{familia:'comercio'}});
+        expect(await sql`select data ? 'ficha' as ficha from comercial_catalogo where organization_id=${org} and id='catalogo'`)
+          .toEqual([{ficha:false}]);
+        phase='oferta_cotizacion';
+        await turn(otroCliente(5,'luk-as01-alcance','Quiero un catálogo para mis postres.'));
+        phase='cotizacion_confirmada';
+        const confirmacion=otroCliente(5,'luk-as01-valida','Sii por favor');
+        await turn(confirmacion);
+        await inbound(confirmacion);
+        const nuevasConfirmadas=await sql`select q.id,q.estado,v.snapshot from comercial_cotizacion q join comercial_version v
+          on v.organization_id=q.organization_id and v.cotizacion_id=q.id and v.version=q.version
+          where q.organization_id=${org} and q.conversation_id=${conv}`;
+        expect(nuevasConfirmadas).toMatchObject([{estado:'aprobada',snapshot:{unico:249000}}]);
+        const publicado=await admin({action:'ficha_borrador',producto:{...ficha,unico:260000}});
+        await admin({action:'ficha_publicar',productoId:'catalogo',revision:publicado.revision});
+        const conservadas=await sql`select snapshot from comercial_version where organization_id=${org} and cotizacion_id=${nuevasConfirmadas[0]!.id}`;
+        expect(conservadas).toMatchObject([{snapshot:{unico:249000}}]);
+        await sql`update media_asset set created_at=now()-interval '8 days' where id=(select media_asset_id from message where id=${asset!.id})`;
+        expect(await purgarAdjuntosZernio(new Date())).toBe(1);
+        const vencido=await fetch(origin+'/api/bot/media/zernio.'+conv+'.'+asset!.id,{headers:{'x-api-key':key}});
+        expect(vencido.status).toBe(404);
+        expect(await purgarAdjuntosZernio(new Date())).toBe(0);
+        const consumo=await fetch('http://127.0.0.1:55549/fixture/consumo',{method:'POST'});
+        expect(await consumo.json()).toEqual({admitidos:2,aislado:true});
+        expect(await sql`select motivo from nea_circuito.consumo_comercial where not admitido`).toEqual([{motivo:'organizacion'}]);
+        expect((await fetch('http://127.0.0.1:55549/fixture/politica/alto',{method:'POST'})).status).toBe(200);
+        phase='presupuesto_normal';
+        await turn(otroCliente(5,'luk-as01-uso','¿Qué incluye mi catálogo de postres?'));
+        expect(await sql`select count(*)::int as n from nea_circuito.consumo_comercial where
+          costo_proveedor_usd=0.0002 and costo_estimado_usd>0 and tokens_proveedor=10`).toEqual([{n:1}]);
+        expect((await fetch('http://127.0.0.1:55549/fixture/politica/agotado',{method:'POST'})).status).toBe(200);
+        phase='presupuesto_agotado';
+        await turn(otroCliente(5,'luk-as01-limite','¿Qué más puedo incluir?'));
+        expect(modelStep).toBe(0);
+        expect(checks.at(-1)?.respuesta).toMatch(/límite de atención/);
+        report.lukAs01={multimedia:'imagen con pie, binario aislado, retención y un despacho',
+          respuesta422:'falta_solicitud_comercial, una escritura rechazada y una respuesta',
+          valida:'una cotización tras oferta inequívoca, sin consentimiento de aviso implícito',
+          moto:'dos publicaciones, borrador invisible al bot y snapshot anterior intacto',
+          consumo:'concurrencia, aislamiento, costos informados y estimados, y bloqueo antes de llamar al modelo'};
         report.general={clientes:3,nuevosSinAltaPrevia:2,ofertasCompletas:6,clipPosts,cobrosConcurrentes:2,importeCompartido:true,
           entornoFijo:true,listaActivaSinClientesNuevos:true,resetBloqueado:true,checkoutInciertoSinRecreacion:true,conciliacionHistorica:true};
         report.estado='LISTO';

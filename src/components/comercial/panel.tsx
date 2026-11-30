@@ -8,6 +8,7 @@ import { PropuestaEditor } from './propuesta-editor';
 import {mxnACentavos,centavosAMxn} from '@/lib/mxn';
 import { urlDeConversacion } from "@/lib/avisos-sistema";
 import type { Comando, Producto, Propuesta, Snapshot } from "@/server/comercial/contracts";
+import { familias } from "@/server/comercial/contracts";
 
 type Cotizacion = { id: string; conversation_id: string; contact_id: string; version: number; estado: string; snapshot: Snapshot; consentimiento?: {registrado:boolean}; aviso?: {estado:string} | null };
 type CobroClip = {
@@ -38,6 +39,7 @@ type Evento = {id:string;cotizacion_id:string;action:string;actor:string;created
   data?:{version?:number;mensajeAvisoId?:string;motivo?:string;estado?:string};
   estado_outbox?:string;estado_mensaje?:string;referencia_proveedor?:string;error_envio?:string};
 type Datos = { clipDisponible?: boolean; productos: Producto[]; cotizaciones: Cotizacion[]; pedidos: Pedido[]; eventos: Evento[];
+  fichas?: {producto_id:string; revision:number; data:Producto; publicada_at:string|null}[];
   verificacion?: Comprobante[]; versiones: {version:number;snapshot:Snapshot}[] };
 const dinero = (n: number | null) => n === null ? "Pendiente" : new Intl.NumberFormat("es-MX",{style:"currency",currency:"MXN"}).format(n/100);
 const field = "w-full rounded-md border bg-background p-2 text-sm";
@@ -103,7 +105,15 @@ export function ComercialPanel({pedidoInicial}: {pedidoInicial?: string} = {}) {
         </div>}
       </div>
       <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr><th>Concepto</th><th>Único MXN</th><th>Mensual MXN</th><th>Precio</th><th>Estado</th><th>Acción</th></tr></thead><tbody>{datos.productos.map(p=><tr className="border-b" key={p.id}><td className="p-2">{p.nombre}<small className="block">{p.tipo}</small></td><td>{dinero(p.unico)}</td><td>{dinero(p.mensual)}</td><td>{p.precioEstado}</td><td>{p.activo?"Activo":"Inactivo"}</td><td><Button variant="outline" onClick={()=>setEditor(p)}>Editar {p.id}</Button></td></tr>)}</tbody></table></div>
-      {editor && <CatalogoEditor key={editor.id} producto={editor} busy={busy} cerrar={()=>setEditor(null)} guardar={async producto=>{if(await enviar({action:"catalogo",producto}))setEditor(null);}} />}
+      <details className="rounded-lg border p-3" open><summary>Revisiones de fichas comerciales</summary>
+        {(datos.fichas ?? []).map(f => <div key={`${f.producto_id}:${f.revision}`} className="flex flex-wrap items-center gap-2 py-2">
+          <span>{f.data.nombre} · v{f.revision} · {f.publicada_at ? "Publicada" : "Borrador"}</span>
+          {!f.publicada_at && <><Button variant="outline" onClick={()=>setEditor(f.data)}>Revisar ficha</Button>
+            {!(datos.fichas ?? []).some(r => r.producto_id === f.producto_id && r.revision > f.revision) &&
+              <Button disabled={busy} onClick={()=>enviar({action:"ficha_publicar",productoId:f.producto_id,revision:f.revision})}>Aprobar y publicar v{f.revision}</Button>}</>}
+        </div>)}
+      </details>
+      {editor && <CatalogoEditor key={JSON.stringify(editor)} producto={editor} busy={busy} cerrar={()=>setEditor(null)} guardar={async producto=>{if(await enviar({action:"ficha_borrador",producto}))setEditor(null);}} />}
     </>}
     <section hidden={vista !== "Cotizaciones y aprobaciones"} className="min-w-0 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-semibold">Cotizaciones</h2>
@@ -275,8 +285,32 @@ function DetalleSpei({ pedido, cotizacion, busy, enviar, historial, comprobantes
     </form>
   </div>;
 }
-function CatalogoEditor({producto:p,busy,cerrar,guardar}:{producto:Producto;busy:boolean;cerrar:()=>void;guardar:(p:Producto)=>void}) {
-  return <form className="space-y-3 rounded-lg border p-4" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);try{guardar({...p,id:String(f.get("id")),nombre:String(f.get("nombre")),descripcion:String(f.get("descripcion")),tipo:f.get("tipo") as Producto["tipo"],caracteristicas:String(f.get("caracteristicas")).split("\n").filter(Boolean),exclusiones:String(f.get("exclusiones")).split("\n").filter(Boolean),condiciones:String(f.get("condiciones")),unico:f.get("unico")===""?null:mxnACentavos(String(f.get("unico"))),mensual:f.get("mensual")===""?null:mxnACentavos(String(f.get("mensual"))),precioEstado:f.get("precioEstado") as Producto["precioEstado"],compatibles:String(f.get("compatibles")).split(",").map(s=>s.trim()).filter(Boolean),limites:JSON.parse(String(f.get("limites"))),activo:f.get("activo")==="on"});}catch{e.currentTarget.reportValidity();}}}>
+function CatalogoEditor({producto:p,busy,cerrar,guardar}:{producto:Producto;busy:boolean;cerrar:()=>void;guardar:(p:Producto & {ficha:NonNullable<Producto["ficha"]>})=>void}) {
+  const [error,setError] = useState("");
+  return <form className="space-y-3 rounded-lg border p-4" onSubmit={e=>{
+    e.preventDefault();
+    const f=new FormData(e.currentTarget);
+    const campo=(name:string)=>String(f.get(name) ?? "").trim();
+    const lista=(name:string,sep:string)=>campo(name).split(sep).map(s=>s.trim()).filter(Boolean);
+    const importe=(name:string)=>campo(name)===""?null:mxnACentavos(campo(name));
+    try{
+      const independiente = [importe("independiente"),importe("periodico")];
+      const tieneIndependiente = independiente.some(i=>i!==null);
+      if(tieneIndependiente && independiente.some(i=>i===null)) throw Error("Completa los dos importes independientes.");
+      const descuento=importe("descuento");
+      if([campo("promo"),campo("desde"),campo("hasta"),campo("condPromo")].some(Boolean) &&
+        !(descuento && campo("promo") && campo("desde") && campo("hasta") && campo("condPromo"))) throw Error("Completa todos los datos de la promoción.");
+      guardar({id:campo("id"),nombre:campo("nombre"),descripcion:campo("descripcion"),tipo:campo("tipo") as Producto["tipo"],
+        caracteristicas:lista("caracteristicas","\n"),exclusiones:lista("exclusiones","\n"),condiciones:campo("condiciones"),
+        unico:importe("unico"),mensual:importe("mensual"),precioEstado:campo("precioEstado") as Producto["precioEstado"],
+        compatibles:lista("compatibles",","),limites:JSON.parse(campo("limites")),activo:f.get("activo")==="on",
+        ficha:{familia:campo("familia") as typeof familias[number],incluyeIds:lista("incluye",","),
+          ...(tieneIndependiente && { independiente: {unico:independiente[0]!,mensual:independiente[1]!} }),
+          ...(descuento && { promocion:{nombre:campo("promo"),descuento,desde:new Date(campo("desde")+"Z").toISOString(),
+            hasta:new Date(campo("hasta")+"Z").toISOString(),condiciones:campo("condPromo")} })}});
+      setError("");
+    }catch(e){setError(e instanceof Error ? e.message : "Revisa los datos de la ficha.");}
+  }}>
     <h2 className="font-semibold">Editar concepto</h2>
     {([['id','Identificador'],['nombre','Nombre'],['descripcion','Descripción'],['caracteristicas','Características (una por línea)'],['exclusiones','Exclusiones (una por línea)'],['condiciones','Condiciones comerciales']] as const).map(([k,label])=><label className="block" key={k}>{label}<textarea required className={field} name={k} defaultValue={Array.isArray(p[k])?(p[k] as string[]).join("\n"):String(p[k])}/></label>)}
     <label className="block">Tipo<select name="tipo" defaultValue={p.tipo} className={field}>{["producto","extra","especializacion"].map(v=><option key={v}>{v}</option>)}</select></label>
@@ -285,7 +319,23 @@ function CatalogoEditor({producto:p,busy,cerrar,guardar}:{producto:Producto;busy
     <label className="block">Autorización de precio<select name="precioEstado" defaultValue={p.precioEstado} className={field}>{["pendiente","orientativo","aprobado"].map(v=><option key={v}>{v}</option>)}</select></label>
     <label className="block">Límites por concepto (JSON)<Input name="limites" defaultValue={JSON.stringify(p.limites)} required/></label>
     <label className="block">Compatible con identificadores (separados por coma)<Input name="compatibles" defaultValue={p.compatibles.join(",")}/></label>
-    <label className="block"><input name="activo" type="checkbox" defaultChecked={p.activo}/> Activo</label><Button disabled={busy}>Guardar concepto</Button><Button type="button" variant="outline" onClick={cerrar}>Cerrar</Button>
+    <label className="block" htmlFor="ficha-familia">Familia</label>
+    <select id="ficha-familia" required name="familia" className={field} defaultValue={p.ficha?.familia ?? ""}>
+      <option value="">Seleccionar</option>
+      {familias.map(f=><option key={f} value={f}>{f.replaceAll("_"," ")}</option>)}
+    </select>
+    <label className="block">Servicios incluidos en la combinación (identificadores)<Input name="incluye" defaultValue={p.ficha?.incluyeIds.join(",")}/></label>
+    <label className="block">Precio independiente MXN<Input type="number" name="independiente" min="0" step="0.01" defaultValue={centavosAMxn(p.ficha?.independiente?.unico ?? null)}/></label>
+    <label className="block">Mensualidad independiente MXN<Input type="number" name="periodico" min="0" step="0.01" defaultValue={centavosAMxn(p.ficha?.independiente?.mensual ?? null)}/></label>
+    <details open={Boolean(p.ficha?.promocion)}><summary>Promoción con vigencia</summary>
+      <label className="block">Nombre<Input name="promo" defaultValue={p.ficha?.promocion?.nombre}/></label>
+      <label className="block">Descuento MXN<Input type="number" name="descuento" min="0.01" step="0.01" defaultValue={centavosAMxn(p.ficha?.promocion?.descuento ?? null)}/></label>
+      <label className="block">Inicio UTC<Input type="datetime-local" name="desde" defaultValue={p.ficha?.promocion?.desde.slice(0,16)}/></label>
+      <label className="block">Fin UTC<Input type="datetime-local" name="hasta" defaultValue={p.ficha?.promocion?.hasta.slice(0,16)}/></label>
+      <label className="block">Condiciones<Input name="condPromo" defaultValue={p.ficha?.promocion?.condiciones}/></label>
+    </details>
+    {error && <p role="alert">{error}</p>}
+    <label className="block"><input name="activo" type="checkbox" defaultChecked={p.activo}/> Activo al publicar</label><Button disabled={busy}>Guardar borrador</Button><Button type="button" variant="outline" onClick={cerrar}>Cerrar</Button>
   </form>;
 }
 function Preparar({productos,busy,resultado,guardar}:{productos:Producto[];busy:boolean;resultado:string;guardar:(p:{conversationId:string;propuesta:Propuesta})=>void}){

@@ -1,10 +1,12 @@
-import {and,eq} from "drizzle-orm";
+import {and,eq,gt,sql} from "drizzle-orm";
 import {getDb,schema} from "@/lib/db";
 import {commercialMessageScope} from "@/server/inbox/message-scope";
 import { apiError } from "@/lib/api";
 import { requireBotKey, resolveInstanceOrg } from "@/server/bot/auth";
 import { getCredentialsByOrg } from "@/server/whatsapp/credentials";
-import { downloadGraphMedia, MediaFetchError } from "@/server/whatsapp/media";
+import { downloadGraphMedia, MediaFetchError, readMediaFile } from "@/server/whatsapp/media";
+import { extraerDocumento } from "@/server/kb/extract";
+import { diasRetencionZernio } from "@/server/zernio/whatsapp-retencion";
 
 export const dynamic = "force-dynamic";
 
@@ -29,12 +31,42 @@ export async function GET(
   if (!organizationId) {
     return apiError(409, "no_org", "La instancia aún no tiene organización");
   }
+  const { mediaId } = await ctx.params;
+  const local = /^zernio\.(cv_[a-z0-9_-]{1,64})\.(msg_[a-z0-9_-]{1,64})$/.exec(mediaId);
+  if (local) {
+    const [asset] = await getDb().select({ id: schema.mediaAsset.id, mime: schema.mediaAsset.mimeType, name: schema.mediaAsset.fileName,
+      size: schema.mediaAsset.fileSize }).from(schema.message).innerJoin(schema.mediaAsset, and(
+        eq(schema.message.mediaAssetId, schema.mediaAsset.id), eq(schema.mediaAsset.organizationId, organizationId)
+      )).where(and(commercialMessageScope(), eq(schema.message.organizationId, organizationId),
+        eq(schema.message.conversationId, local[1]!), eq(schema.message.id, local[2]!),
+        eq(schema.message.direction, "in"), eq(schema.mediaAsset.fetchStatus, "available"),
+        gt(schema.mediaAsset.createdAt, new Date(Date.now() - diasRetencionZernio() * 86_400_000)),
+        sql`${schema.mediaAsset.payload}->'multimediaZernio' = 'true'::jsonb`
+      )).limit(1);
+    if (!asset?.size || asset.size > MAX_MEDIA_BYTES) return apiError(404, "not_found", "Adjunto no disponible.");
+    try {
+      const data = await readMediaFile(organizationId, asset.id);
+      if (data.length !== asset.size) return apiError(404, "not_found", "Adjunto no disponible.");
+      if (asset.mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" && asset.name) {
+        const texto = await extraerDocumento(asset.name, asset.mime, data);
+        return new Response(texto.slice(0, 4).map((fragmento, i) => i ? fragmento.slice(150) : fragmento).join(""), {
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store",
+            "x-content-type-options": "nosniff" },
+        });
+      }
+      return new Response(new Uint8Array(data), { headers: {
+        "content-type": asset.mime ?? "application/octet-stream", "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      } });
+    } catch {
+      return apiError(404, "not_found", "Adjunto no disponible.");
+    }
+  }
   const creds = await getCredentialsByOrg(organizationId);
   if (!creds) {
     return apiError(409, "no_connection", "WhatsApp no está conectado");
   }
 
-  const { mediaId } = await ctx.params;
   if (!/^[\w.-]{1,64}$/.test(mediaId)) {
     return apiError(422, "invalid", "mediaId inválido");
   }

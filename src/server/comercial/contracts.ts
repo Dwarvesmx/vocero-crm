@@ -6,6 +6,16 @@ const dinero = z.number().int().min(0).max(100_000_000);
 export const metodoCobro = z.enum(["tarjeta", "oxxo", "spei"]);
 export type MetodoCobro = z.infer<typeof metodoCobro>;
 const referenciaBancaria = z.string().trim().regex(/^[A-Za-z0-9-]{6,40}$/).transform(value => value.toUpperCase());
+export const familias = ["presencia_digital", "comercio", "crm_ia", "automatizacion", "identidad",
+  "contenido", "software", "integraciones", "consultoria"] as const;
+const fichaSchema = z.object({
+  familia: z.enum(familias),
+  version: z.number().int().positive().optional(),
+  incluyeIds: z.array(id).max(40),
+  independiente: z.object({ unico: dinero, mensual: dinero }).strict().optional(),
+  promocion: z.object({ nombre: texto, descuento: dinero.positive(), desde: z.string().datetime(),
+    hasta: z.string().datetime(), condiciones: texto }).strict().optional(),
+}).strict();
 export const productoSchema = z.object({
   id, nombre: texto, descripcion: texto, tipo: z.enum(["producto", "extra", "especializacion"]),
   caracteristicas: z.array(texto).max(40), exclusiones: z.array(texto).max(40),
@@ -13,6 +23,7 @@ export const productoSchema = z.object({
   precioEstado: z.enum(["aprobado", "orientativo", "pendiente"]),
   limites: z.record(z.string(), z.number().int().min(0).max(100000)),
   compatibles: z.array(id).max(50), activo: z.boolean(), condiciones: texto,
+  ficha: fichaSchema.optional(),
 }).strict();
 export type Producto = z.infer<typeof productoSchema>;
 export const pendienteSchema = z.object({descripcion:texto,solicitud:texto,
@@ -39,6 +50,8 @@ export const comandoSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("sembrar"), requestKey: id }).strict(),
   z.object({ action: z.literal("conciliar_catalogo"), requestKey: id, esperado: z.array(productoSchema).max(1000), confirmar: z.literal(true) }).strict(),
   z.object({ action: z.literal("catalogo"), requestKey: id, producto: productoSchema }).strict(),
+  z.object({ action: z.literal("ficha_borrador"), requestKey: id, producto: productoSchema.required({ficha:true}) }).strict(),
+  z.object({ action: z.literal("ficha_publicar"), requestKey: id, productoId: id, revision: z.number().int().positive() }).strict(),
   z.object({ action: z.literal("preparar"), requestKey: id, conversationId: id, propuesta: propuestaSchema, mensajeOrigenId: id.optional(), cotizacionId: id.optional(), nuevaNegociacion: z.boolean().optional(), actualizarAlcance: z.boolean().optional(), version:z.number().int().positive().optional() }).strict(),
   z.object({ action: z.literal("revisar"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), propuesta: propuestaSchema }).strict(),
   z.object({ action: z.literal("decidir"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), decision: z.enum(["aprobar", "rechazar"]), motivo: texto }).strict(),
@@ -73,10 +86,12 @@ export function enlaceSeguro(value: string) {
   }
   return url.href;
 }
-export function calcular(propuesta: Propuesta, catalogo: Producto[]) {
+export function calcular(propuesta: Propuesta, catalogo: Producto[], ahora = new Date()) {
   const conceptos = propuesta.conceptos.map(linea => {
-    const p = catalogo.find(p => p.id === linea.productoId && p.activo);
+    let p = catalogo.find(p => p.id === linea.productoId && p.activo);
     if (!p) throw new ComercialError("producto_no_disponible", 422);
+    if (p.ficha?.incluyeIds.some(id => propuesta.conceptos.some(c => c.productoId === id)))
+      throw new ComercialError("prestacion_ya_incluida", 422);
     const paquetes = propuesta.conceptos.some(c=>["web","catalogo","citas"].includes(c.productoId));
     if (paquetes && (p.id !== "extra-13" || ["web","catalogo","citas"].includes(linea.baseId ?? "")) && ["dominio-com-independiente","hosting-basico-independiente","dominio-hosting-independiente","renovacion-dominio-independiente","renovacion-hosting-independiente","extra-13"].includes(p.id)) {
       const ampliacion = p.id === "dominio-com-independiente" ? linea.cobertura === "adicional" : p.id === "hosting-basico-independiente" ? linea.cobertura === "superior" : false;
@@ -84,13 +99,19 @@ export function calcular(propuesta: Propuesta, catalogo: Producto[]) {
       if (!ampliacion && !renovacion) throw new ComercialError("alcance_o_periodo_no_acreditado",422);
     }
     if (p.id === "extra-12" && linea.baseId && ["web", "catalogo", "citas"].includes(linea.baseId)) throw new ComercialError("prestacion_ya_incluida", 422);
-    if (p.tipo === "extra") {
+    if (!linea.baseId && p.tipo === "extra" && p.ficha?.independiente && p.precioEstado === "aprobado") {
+      p = { ...p, ...p.ficha.independiente };
+    } else if (p.tipo === "extra") {
       const base = propuesta.conceptos.find(c => c.productoId === linea.baseId);
       const productoBase = catalogo.find(p => p.id === base?.productoId);
       if (!base || !productoBase || productoBase.tipo === "extra" ||
           !p.compatibles.includes(productoBase.id)) throw new ComercialError("extra_incompatible", 422);
     }
-    return { ...linea, producto: p };
+    const promo = promocionVigente(p, ahora);
+    const descuento = !propuesta.promocion && propuesta.importeUnico === undefined && promo && p.unico !== null
+      ? Math.min(p.unico, promo.descuento) : 0;
+    return { ...linea, producto: descuento && p.unico !== null ? { ...p, unico: p.unico - descuento } : p,
+      ...(descuento && promo ? { promocionCatalogo: { ...promo, descuento } } : {}) };
   });
   const sumar = (campo: "unico" | "mensual") => conceptos.some(c => c.producto[campo] === null) ? null :
     conceptos.reduce((s,c) => s + c.producto[campo]! * c.cantidad, 0);
@@ -113,7 +134,12 @@ export function calcular(propuesta: Propuesta, catalogo: Producto[]) {
     condiciones: propuesta.condiciones ?? "Aplican las condiciones de cada concepto del catálogo adjunto.",
     especial: propuesta.especial ?? null,
     requiereAprobacion: !!propuesta.promocion || pendientes.length>0 || !!propuesta.especial || propuesta.importeUnico !== undefined || propuesta.importeMensual !== undefined ||
-      unico === null || mensual === null || conceptos.some(c => !!c.cobertura || c.producto.precioEstado !== "aprobado"),
+      unico === null || mensual === null || conceptos.some(c => !!c.cobertura || !!c.promocionCatalogo || c.producto.precioEstado !== "aprobado"),
   };
+}
+export function promocionVigente(p: Producto, ahora: Date) {
+  const promo = p.ficha?.promocion;
+  return p.precioEstado === "aprobado" && promo && ahora >= new Date(promo.desde) && ahora < new Date(promo.hasta)
+    ? promo : undefined;
 }
 export type Snapshot = ReturnType<typeof calcular>;

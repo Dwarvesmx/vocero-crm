@@ -247,10 +247,10 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
         proyecto:q.proyecto as string|null,folio:q.folio as string,version:q.version as number,estado:q.estado as string,
         avisoAutorizado:Boolean(q.consentimiento?.registrado)}))}}),
       ...(actor.userId && canConfigure(actor.role) && {consultas}),
-      ...(!actor.userId && {consultas:consultas.map(({id,proyecto,tipo,estado,respuesta})=>({
-        id,proyecto,tipo,estado,...(estado!=='en_revision' && respuesta && {respuesta})
+      ...(!actor.userId && {consultas:consultas.map(({id,proyecto,tipo,estado,respuesta,seguimientoSolicitado})=>({
+        id,proyecto,tipo,estado,seguimientoSolicitado,...(estado!=='en_revision' && respuesta && {respuesta})
       }))}),
-      ...(!actor.userId && { modalidadesComerciales: true }),
+      ...(!actor.userId && { modalidadesComerciales: true, seguimientoConsultas: true }),
       ...(clipDisponible && { clipDisponible: true }), ...(general && { cobrosGenerales: true }),
       negociacionActiva, nuevoProyectoPendiente:Boolean(proyectoNuevo || activa?.action === 'consulta_interna'), pedidos: actor.userId ? pedidos : pedidos.map(p => ({ id:p.id,cotizacion_id:p.cotizacion_id,version:p.version,estado:p.estado,enlace:p.enlace,...(p.opcionesPago && { opcionesPago:p.opcionesPago }) })), eventos, versiones,
       ...(actor.userId && { verificacion }) };
@@ -263,7 +263,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
   if (cmd.action === "clip_enlace" || cmd.action === "clip_enlace_automatico" || cmd.action === "clip_estado") return ejecutarClip(actor, cmd);
   if (cmd.action === 'solicitar_aprobacion' && cmd.eventoDiagnosticoId) exigirAdmin(actor);
   if (actor.userId) exigirAdmin(actor);
-  else if (!["preparar","memoria","consulta_interna","solicitar_aprobacion","aceptar","contratar","spei_comprobante"].includes(cmd.action) ||
+  else if (!["preparar","memoria","consulta_interna","consulta_seguimiento","solicitar_aprobacion","aceptar","contratar","spei_comprobante"].includes(cmd.action) ||
     actor.role !== "bot" || (cmd.action === "preparar" &&
       (cmd.propuesta.promocion !== undefined || cmd.propuesta.importeUnico !== undefined || cmd.propuesta.importeMensual !== undefined || cmd.propuesta.condiciones !== undefined ||
         cmd.propuesta.pendientes?.some(p=>p.estado!=='pendiente'||p.unico!==null||p.mensual!==null)))) {
@@ -380,6 +380,33 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       if(!datos.length) return {resultadoNegocio:"sin_cambios",datos:0};
       result={resultadoNegocio:"memoria_actualizada",datos:datos.length,
         memoriaEvento:{...cmd,datos,contactoId:String(c.contact_id)}};
+    } else if (cmd.action === "consulta_seguimiento") {
+      const solicitudes=await sql`select e.id,m.text,e.data->>'proyecto' as proyecto,e.data->>'consulta' as pregunta,
+        exists(select 1 from comercial_evento s where s.organization_id=e.organization_id
+          and s.action='consulta_seguimiento' and s.data->>'consultaId'=e.id
+          and s.data->>'mensajeOrigenId'=m.id) as registrado
+        from comercial_evento e join message m on m.organization_id=e.organization_id and m.conversation_id=${cmd.conversationId}
+        join conversation c on c.id=m.conversation_id and c.organization_id=m.organization_id
+        where e.organization_id=${actor.organizationId} and e.action='consulta_interna'
+          and e.data->>'conversationId'=c.id and e.data->>'contactoId'=c.contact_id
+          and m.id=${cmd.mensajeOrigenId} and m.direction='in' and m.scope_kind='commercial'
+          and m.created_at>=e.created_at and m.created_at<=clock_timestamp()`;
+      const normalizar=(s:string)=>s.normalize("NFD").replace(/\p{M}/gu,"").toLowerCase();
+      const texto=normalizar(String(solicitudes[0]?.text??""));
+      const asunto=texto.split(/\b(?:sobre|acerca de)\b/u).at(-1)??"";
+      const palabras=new Set(asunto.match(/\p{L}{4,}/gu)??[]);
+      const coincidencias=solicitudes.filter(s=>{
+        const palabrasTema=(valor:string)=>[...new Set(normalizar(valor).match(/\p{L}{4,}/gu)??[])].filter(p=>!["para","sobre","este","esta","consulta","proyecto","cuando","respuesta","whatsapp","tengan","exista"].includes(p));
+        const titulo=palabrasTema(String(s.proyecto));
+        const tema=new Set([...titulo,...palabrasTema(String(s.pregunta))]);
+        return titulo.some(p=>palabras.has(p)) && [...tema].filter(p=>palabras.has(p)).length>=Math.min(2,titulo.length);
+      });
+      const evidencia=coincidencias[0];
+      if(!/\bavisame\b[^.!?]{0,80}\bwhatsapp\b[^.!?]{0,120}\b(?:sobre|acerca de)\b/u.test(texto)
+        || /\b(?:no|nunca|cotizacion|pago)\b/u.test(texto) || coincidencias.length!==1 || evidencia?.id!==cmd.consultaId)
+        throw new ComercialError("seguimiento_no_acreditado",422);
+      if(evidencia.registrado) return {consultaId:cmd.consultaId,resultadoNegocio:"seguimiento_registrado"};
+      result={consultaId:cmd.consultaId,resultadoNegocio:"seguimiento_registrado"};
     } else if (cmd.action === "consulta_resolver") {
       exigirAdmin(actor);
       result=await estadoConsulta(sql,actor,cmd);

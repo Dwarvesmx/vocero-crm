@@ -72,6 +72,7 @@ export const comandoSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("memoria"), requestKey:id, conversationId:id, mensajeOrigenId:id,
     datos:z.array(datoEcp).min(1).max(4) }).strict(),
   z.object({ action: z.literal("consulta_interna"), requestKey: id, conversationId: id, mensajeOrigenId: id, proyecto: z.string().trim().min(3).max(120), tipo: z.enum(tiposConsulta), consulta: z.string().trim().min(3).max(600) }).strict(),
+  z.object({ action: z.literal("consulta_seguimiento"), requestKey: id, conversationId: id, consultaId: id, mensajeOrigenId: id }).strict(),
   z.object({ action: z.literal("consulta_resolver"), requestKey: id, conversationId: id, consultaId: id,
     estado:z.enum(["en_revision","requiere_informacion","resuelta"]).optional(),
     revision:z.number().int().nonnegative().optional(), respuesta: z.string().trim().min(3).max(600).optional() }).strict(),

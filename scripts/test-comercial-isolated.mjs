@@ -49,10 +49,14 @@ try{
  }finally{await sql.end();}
  if(process.argv.includes("--luk-as02-modelo")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","Asesor: modelo autónomo real"],{
-   ...local,COMERCIAL_REAL_CASES:"perfumes_luk_as02",COMERCIAL_REAL_MODEL:"z-ai/glm-5.3-flash",
+   ...local,COMERCIAL_REAL_CASES:"perfumes_luk_as02",COMERCIAL_REAL_MODEL:process.env.COMERCIAL_FOCAL ? process.env.COMERCIAL_REAL_MODEL : "z-ai/glm-5.3-flash",
+   COMERCIAL_FOCAL:process.env.COMERCIAL_FOCAL??"",
+   COMERCIAL_FOCAL_PROVIDER:process.env.COMERCIAL_FOCAL_PROVIDER??"",
    NEA_COMERCIAL_PATH:resolve(process.env.NEA_COMERCIAL_PATH??"../nea-moto01-operativo"),
    CIRCUITO_PYTHON:resolve(process.env.CIRCUITO_PYTHON??"../nea-test-venv/Scripts/python.exe"),
    ...(process.env.NEA_MODELO_ENV && {NEA_MODELO_ENV:process.env.NEA_MODELO_ENV})});
+ } else if(process.argv.includes("--luk-as02-limites")){
+  ejecutar(resolve("../nea-test-venv/Scripts/python.exe"),["-m","pytest","-q","../nea-moto01-operativo/tests/test_consumo_luk_as02.py"],{...local,PYTHONPATH:resolve("../nea-moto01-operativo")});
  } else if(process.argv.includes("--luk-as02-cierre")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","ECP y bandeja|LUK-AS02 conserva"],local);
  } else if(process.argv.includes("--luk-as02")){

@@ -91,6 +91,17 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
       await call(actor,solicitud);
       expect(avisos).toBe(1);
       const consultaId=alta.consultaId;
+      const seguimiento={action:"consulta_seguimiento",conversationId:hilo,consultaId};
+      const mensajeSeguimiento=await entrada("Sí, avísame por este WhatsApp cuando tengan respuesta sobre difusión.");
+      await expect(call(actor,{...seguimiento,mensajeOrigenId:posterior})).rejects.toMatchObject({code:"seguimiento_no_acreditado"});
+      await expect(call(actor,{...seguimiento,consultaId:randomUUID(),mensajeOrigenId:mensajeSeguimiento})).rejects.toMatchObject({code:"seguimiento_no_acreditado"});
+      await expect(call(actor,{...seguimiento,mensajeOrigenId:await entrada("No me avises por WhatsApp sobre difusión.")})).rejects.toMatchObject({code:"seguimiento_no_acreditado"});
+      for(const _ of [0,1]){
+        expect(await call(actor,{...seguimiento,mensajeOrigenId:mensajeSeguimiento})).toMatchObject({resultadoNegocio:"seguimiento_registrado",consultaId});
+      }
+      const [cantidad]=await sql`select count(*)::int as total from comercial_evento where organization_id=${org} and action='consulta_seguimiento' and data->>'consultaId'=${consultaId} and cotizacion_id is null`;
+      expect(cantidad?.total).toBe(1);
+      expect((await comercialLeer(actor,hilo)).consultas).toEqual([expect.objectContaining({seguimientoSolicitado:true})]);
       const administrar={action:"consulta_resolver",conversationId:hilo,consultaId};
       await expect(comercialLeer({...owner,role:"member"},hilo)).rejects.toMatchObject({status:403});
       expect((await comercialLeer(owner,hilo)).consultas).toEqual([expect.objectContaining({id:consultaId,presupuesto:"$800 MXN",estado:"pendiente"})]);

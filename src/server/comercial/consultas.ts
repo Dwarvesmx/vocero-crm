@@ -10,6 +10,9 @@ export async function leerConsultas(sql:TransactionSql,org:string,hilo?:string) 
     transicion.respuesta,coalesce(transicion.revision,0)::int as revision,
     case when salida.id is not null then 'comunicada' else coalesce(transicion.estado,'pendiente') end as estado,
     salida.id as "mensajeSalidaId",presupuesto.valor as presupuesto,
+    exists(select 1 from comercial_evento s where s.organization_id=e.organization_id
+      and s.action='consulta_seguimiento' and s.data->>'conversationId'=c.id
+      and s.data->>'consultaId'=e.id) as "seguimientoSolicitado",
     exists(select 1 from comercial_evento v
       join comercial_cotizacion q on q.organization_id=v.organization_id and q.id=v.cotizacion_id
         and q.conversation_id=c.id and q.contact_id=p.id and q.aprobada_version=q.version

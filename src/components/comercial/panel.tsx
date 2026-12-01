@@ -10,6 +10,7 @@ import { urlDeConversacion } from "@/lib/avisos-sistema";
 import type { Comando, Producto, Propuesta, Snapshot } from "@/server/comercial/contracts";
 import { CatalogoEditor, ResumenFicha, importeFicha } from "./catalogo-editor";
 import { CatalogoLista, EtiquetaEstado, textoBusqueda, type RevisionFicha } from "./catalogo-lista";
+import { ConsultasComerciales, type ConsultaComercial } from "./consultas";
 
 type Cotizacion = { id: string; folio?: string; conversation_id: string; contact_id: string; version: number; estado: string; created_at?: string; snapshot: Snapshot; consentimiento?: {registrado:boolean}; aviso?: {estado:string} | null };
 type CobroClip = {
@@ -40,7 +41,7 @@ type Evento = {id:string;cotizacion_id:string;action:string;actor:string;created
   data?:{version?:number;mensajeAvisoId?:string;motivo?:string;estado?:string};
   estado_outbox?:string;estado_mensaje?:string;referencia_proveedor?:string;error_envio?:string};
 type Datos = { clipDisponible?: boolean; productos: Producto[]; cotizaciones: Cotizacion[]; pedidos: Pedido[]; eventos: Evento[];
-  fichas?: RevisionFicha[];
+  fichas?: RevisionFicha[]; consultas?: ConsultaComercial[];
   verificacion?: Comprobante[]; versiones: {version:number;snapshot:Snapshot}[] };
 const dinero = (n: number | null) => n === null ? "Pendiente" : new Intl.NumberFormat("es-MX",{style:"currency",currency:"MXN"}).format(n/100);
 const field = "w-full rounded-md border bg-background p-2 text-sm";
@@ -73,6 +74,13 @@ export function ComercialPanel({pedidoInicial}: {pedidoInicial?: string} = {}) {
     setDatos(prev=>({...d,cotizaciones:[...d.cotizaciones,...prev.cotizaciones.filter(q=>borradoresActuales.current[q.id]&&!d.cotizaciones.some((actual:Cotizacion)=>actual.id===q.id))]}));
   },[pedidoInicial]);
   useEffect(() => { cargar().catch(e => setMensaje(String(e.message))); },[cargar]);
+  useEffect(() => {
+    const eventos = new EventSource("/api/events");
+    eventos.addEventListener("comercial.consulta",() => {
+      void cargar().then(()=>setMensaje("Se actualizó la bandeja de consultas comerciales.")).catch(()=>{});
+    });
+    return () => eventos.close();
+  },[cargar]);
   useEffect(()=>{let activo=true;fetch('/api/contacts?archived=true').then(r=>r.ok?r.json():null).then(d=>{if(activo&&Array.isArray(d?.contacts))setContactos(Object.fromEntries(d.contacts.filter((c:{id?:unknown;name?:unknown;phone?:unknown})=>typeof c.id==='string'&&((typeof c.name==='string'&&c.name.trim())||(typeof c.phone==='string'&&c.phone.trim()))).map((c:{id:string;name?:string;phone?:string})=>[c.id,c.name?.trim()||c.phone?.trim()||c.id])));}).catch(()=>{});return ()=>{activo=false;};},[]);
   useEffect(()=>{if(!sucios.size)return;const avisar=(e:BeforeUnloadEvent)=>{if(!salidaConfirmada.current){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',avisar);return ()=>window.removeEventListener('beforeunload',avisar);},[sucios]);
   useEffect(()=>{if(!sucios.size)return;const salir=(e:MouseEvent)=>{const origen=e.target instanceof Element?e.target.closest('a[href]'):null;if(!origen||!(origen instanceof HTMLAnchorElement)||origen.target==='_blank'||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button!==0)return;const destino=new URL(origen.href,window.location.href);if(destino.href===window.location.href)return;if(window.confirm('Hay borradores sin guardar. ¿Salir de Comercial?'))salidaConfirmada.current=true;else{e.preventDefault();e.stopPropagation();}};document.addEventListener('click',salir,true);return ()=>document.removeEventListener('click',salir,true);},[sucios]);
@@ -109,8 +117,9 @@ export function ComercialPanel({pedidoInicial}: {pedidoInicial?: string} = {}) {
   };
   return <section aria-label="Panel comercial" className="mx-auto h-full min-w-0 w-full max-w-6xl space-y-4 overflow-y-auto p-3 sm:p-5 [overflow-wrap:anywhere]">
     <h1 className="text-2xl font-semibold">Comercial</h1>
-    <nav className="grid grid-cols-3 gap-1 rounded-xl border bg-card p-1 sm:flex sm:gap-2" aria-label="Vistas comerciales">{["Catálogo y extras","Cotizaciones y aprobaciones","Contrataciones y pagos"].map(v => <Button key={v} variant={vista===v?"default":"outline"} disabled={busy} className="min-h-11 h-auto min-w-0 whitespace-normal px-1 py-2 text-xs sm:px-4 sm:text-sm" aria-current={vista===v?"page":undefined} onClick={()=>cambiarVista(v)}>{v}</Button>)}</nav>
+    <nav className="grid grid-cols-2 gap-1 rounded-xl border bg-card p-1 sm:flex sm:flex-wrap sm:gap-2" aria-label="Vistas comerciales">{["Catálogo y extras","Cotizaciones y aprobaciones","Contrataciones y pagos","Consultas internas"].map(v => <Button key={v} variant={vista===v?"default":"outline"} disabled={busy} className="min-h-11 h-auto min-w-0 whitespace-normal px-1 py-2 text-xs sm:px-4 sm:text-sm" aria-current={vista===v?"page":undefined} onClick={()=>cambiarVista(v)}>{v}{v==="Consultas internas" && Boolean(datos.consultas?.filter(c=>c.estado==="pendiente").length) && <span className="ml-1">{datos.consultas?.filter(c=>c.estado==="pendiente").length}</span>}</Button>)}</nav>
     <p role="status" className={mensaje ? "text-sm" : "sr-only"}>{mensaje}</p>
+    {vista==="Consultas internas" && <ConsultasComerciales consultas={datos.consultas??[]} busy={busy} enviar={enviar}/>}
     {vista === "Catálogo y extras" && <>
       {!editor && <CatalogoLista productos={datos.productos} revisiones={revisiones} busy={busy} editar={setEditor}
         nuevo={()=>setEditor({id:"",nombre:"",descripcion:"",tipo:"producto",caracteristicas:[],exclusiones:[],unico:null,mensual:null,precioEstado:"pendiente",limites:{},compatibles:[],activo:true,condiciones:""})} />}

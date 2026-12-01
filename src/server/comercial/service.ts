@@ -15,13 +15,20 @@ import { alcanceCobro, cobrosGenerales, aceptacionConPreferencia, importeDefinit
 import { conciliarSpei } from "./spei";
 import { confirmaPreparacion } from "./intencion-cotizacion";
 import { folioVisible, hayColisionDeFolio } from "./folio";
+import { guardarMemoria, leerEcp } from "./ecp";
+import { estadoConsulta, leerConsultas } from "./consultas";
+import { publish } from "@/server/events/bus";
+import { canConfigure } from "@/lib/auth/roles";
 
 export const comercialEnabled = () => process.env.COMERCIAL_V1_ENABLED === "true";
 function habilitado() { if (!comercialEnabled()) throw new ComercialError("no_disponible",404); }
 function identidad(actor: Actor) { return actor.userId ? `admin:${actor.userId}` : `bot:${actor.conversationId}`; }
+function palabrasProyecto(texto: string): string[] {
+  return texto.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").match(/[a-z0-9]+/gu) ?? [];
+}
 async function contexto(sql: TransactionSql, actor: Actor, conversationId: string) {
   if (!actor.userId && (actor.role !== "bot" || actor.conversationId !== conversationId)) throw new ComercialError("sin_permiso",403);
-  const [c] = await sql`select c.id,c.contact_id,c.channel from conversation c join contact p on p.id=c.contact_id and p.organization_id=c.organization_id
+  const [c] = await sql`select c.id,c.contact_id,c.channel,p.name as contacto_nombre from conversation c join contact p on p.id=c.contact_id and p.organization_id=c.organization_id
     where c.organization_id=${actor.organizationId} and c.id=${conversationId} and c.is_test=false
       and not exists(select 1 from demo_session s where s.organization_id=c.organization_id and s.conversation_id=c.id and s.kind='external' and s.state='active')`;
   if (!c) throw new ComercialError("conversacion_no_disponible",404);
@@ -120,8 +127,12 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
     const conversacion = !actor.userId || conversationId ? await contexto(sql,actor,conversationId ?? "") : null;
     const contactoBot = !actor.userId && conversacion ? String(conversacion.contact_id) : null;
     const productos = await catalogo(sql,actor.organizationId);
-    const cotizaciones = await sql`select q.*,v.snapshot from comercial_cotizacion q join comercial_version v
+    const cotizaciones = await sql`select q.*,v.snapshot,proyecto.nombre as proyecto from comercial_cotizacion q join comercial_version v
       on v.organization_id=q.organization_id and v.cotizacion_id=q.id and v.version=q.version
+      left join lateral (select data->>'proyecto' as nombre from comercial_evento
+        where organization_id=q.organization_id and cotizacion_id=q.id and action='preparar'
+        and data->>'versionCreada' is not null and data->>'proyecto' is not null
+        order by created_at desc limit 1) proyecto on true
       where q.organization_id=${actor.organizationId} and (${conversationId ?? null}::text is null or q.conversation_id=${conversationId ?? null})
       and (${contactoBot}::text is null or q.contact_id=${contactoBot})
       and (${cotizacionId ?? null}::text is null or q.id=${cotizacionId ?? null}) order by q.created_at desc limit 100`;
@@ -131,9 +142,11 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
       q.consentimiento=await consentimiento(sql,actor.organizationId,String(q.id),Number(q.version));
       q.aviso=await estadoAviso(sql,actor.organizationId,String(q.id),Number(q.version));
     }
-    const [activa]=conversationId ? await sql`select e.cotizacion_id from comercial_evento e join comercial_cotizacion q on q.id=e.cotizacion_id and q.organization_id=e.organization_id
-      where e.organization_id=${actor.organizationId} and q.conversation_id=${conversationId} and e.action='preparar' and e.data->>'mensajeOrigenId' is not null order by e.created_at desc limit 1` : [];
-    let negociacionActiva=activa?.cotizacion_id??(cotizaciones.length===1?cotizaciones[0]!.id:null);
+    const [activa]=conversationId ? await sql`select e.id,e.cotizacion_id,e.action,e.data->>'proyecto' as proyecto,e.data->>'tipo' as tipo from comercial_evento e
+      where e.organization_id=${actor.organizationId} and e.data->>'conversationId'=${conversationId}
+      and ((e.action='preparar' and e.data->>'versionCreada' is not null) or e.action='consulta_interna')
+      order by e.created_at desc,e.id desc limit 1` : [];
+    let negociacionActiva=activa?.cotizacion_id??null;
     const activaActual=cotizaciones.find(q=>q.id===negociacionActiva);
     const [proyectoNuevo]=conversationId && activaActual ? await sql`select id from message where organization_id=${actor.organizationId} and conversation_id=${conversationId}
       and direction='in' and scope_kind='commercial' and created_at>${activaActual.created_at} and created_at<=clock_timestamp()
@@ -219,10 +232,27 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
     const ahora = new Date();
     const consulta = productos.filter(p => p.activo).map(p => p.ficha
       ? { ...p, ficha: { ...p.ficha, politicaRevision: politicaRevisionDe(p), promocion: promocionVigente(p, ahora) } } : p);
+    const consultas = (!actor.userId && conversationId && !cotizacionId) || (actor.userId && canConfigure(actor.role) && !cotizacionId && !pedidoId)
+      ? await leerConsultas(sql,actor.organizationId,conversationId) : [];
+    const consultaActiva=!actor.userId && activa?.action==='consulta_interna'
+      ? consultas.find(c=>c.id===activa.id) : undefined;
+    const ecp=contactoBot && conversationId && conversacion && !cotizacionId
+      ? await leerEcp(sql,actor.organizationId,contactoBot,conversationId,typeof conversacion.contacto_nombre==='string'?conversacion.contacto_nombre:null)
+      : undefined;
     return { productos: actor.userId ? productos : consulta, fichas, cotizaciones,
+      ...(cotizacionId && { resultadoNegocio: "consulta_recuperada" }),
+      ...(consultaActiva && {consultaActiva:{proyecto:consultaActiva.proyecto,tipo:consultaActiva.tipo,estado:consultaActiva.estado,
+        ...(consultaActiva.respuesta && {respuesta:consultaActiva.respuesta})}}),
+      ...(ecp && {ecp:{...ecp,proyectos:cotizaciones.slice(0,8).map(q=>({
+        proyecto:q.proyecto as string|null,folio:q.folio as string,version:q.version as number,estado:q.estado as string,
+        avisoAutorizado:Boolean(q.consentimiento?.registrado)}))}}),
+      ...(actor.userId && canConfigure(actor.role) && {consultas}),
+      ...(!actor.userId && {consultas:consultas.map(({id,proyecto,tipo,estado,respuesta})=>({
+        id,proyecto,tipo,estado,...(estado!=='en_revision' && respuesta && {respuesta})
+      }))}),
       ...(!actor.userId && { modalidadesComerciales: true }),
       ...(clipDisponible && { clipDisponible: true }), ...(general && { cobrosGenerales: true }),
-      negociacionActiva, nuevoProyectoPendiente:Boolean(proyectoNuevo), pedidos: actor.userId ? pedidos : pedidos.map(p => ({ id:p.id,cotizacion_id:p.cotizacion_id,version:p.version,estado:p.estado,enlace:p.enlace,...(p.opcionesPago && { opcionesPago:p.opcionesPago }) })), eventos, versiones,
+      negociacionActiva, nuevoProyectoPendiente:Boolean(proyectoNuevo || activa?.action === 'consulta_interna'), pedidos: actor.userId ? pedidos : pedidos.map(p => ({ id:p.id,cotizacion_id:p.cotizacion_id,version:p.version,estado:p.estado,enlace:p.enlace,...(p.opcionesPago && { opcionesPago:p.opcionesPago }) })), eventos, versiones,
       ...(actor.userId && { verificacion }) };
   });
 }
@@ -233,14 +263,14 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
   if (cmd.action === "clip_enlace" || cmd.action === "clip_enlace_automatico" || cmd.action === "clip_estado") return ejecutarClip(actor, cmd);
   if (cmd.action === 'solicitar_aprobacion' && cmd.eventoDiagnosticoId) exigirAdmin(actor);
   if (actor.userId) exigirAdmin(actor);
-  else if (!["preparar","solicitar_aprobacion","aceptar","contratar","spei_comprobante"].includes(cmd.action) ||
+  else if (!["preparar","memoria","consulta_interna","solicitar_aprobacion","aceptar","contratar","spei_comprobante"].includes(cmd.action) ||
     actor.role !== "bot" || (cmd.action === "preparar" &&
       (cmd.propuesta.promocion !== undefined || cmd.propuesta.importeUnico !== undefined || cmd.propuesta.importeMensual !== undefined || cmd.propuesta.condiciones !== undefined ||
         cmd.propuesta.pendientes?.some(p=>p.estado!=='pendiente'||p.unico!==null||p.mensual!==null)))) {
     throw new ComercialError("sin_permiso",403);
   }
   const hash = createHash("sha256").update(JSON.stringify(cmd)).digest("hex");
-  return getSql().begin(async sql => {
+  const resultado = await getSql().begin(async sql => {
     // Serializa comandos y reintentos de una organización; nunca hay HTTP en la transacción.
     await sql`select id from organization where id=${actor.organizationId} for update`;
     if ("conversationId" in cmd) await contexto(sql,actor,cmd.conversationId);
@@ -255,9 +285,21 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
         const [actual]=await sql`select * from comercial_cotizacion where organization_id=${actor.organizationId} and conversation_id=${cmd.conversationId} and id=${id}`;
         if(!actual)throw new ComercialError('no_encontrada',404);
         if(cmd.action==='solicitar_aprobacion' && actual.version!==cmd.version)throw new ComercialError('version_desactualizada');
+        if(cmd.action==='preparar') {
+          if(typeof previo.result.resultadoNegocio==='string' && actual.version===previo.result.version && actual.estado===previo.result.estado)
+            return previo.result;
+          return {...await estadoCotizacion(sql,actor.organizationId,actual),resultadoNegocio:'sin_cambios'};
+        }
         return estadoCotizacion(sql,actor.organizationId,actual);
       }
-      return previo.result;
+      if(cmd.action==="consulta_interna"){
+        const [ultima]=await sql`select coalesce(data->>'estado','resuelta') as estado from comercial_evento
+          where organization_id=${actor.organizationId} and action='consulta_resolver'
+          and data->>'conversationId'=${cmd.conversationId} and data->>'consultaId'=${previo.result.consultaId}
+          order by created_at desc,id desc limit 1`;
+        return {...previo.result,estado:ultima?.estado??"pendiente",resultadoNegocio:"sin_cambios",reintento:true};
+      }
+      return cmd.action==="consulta_resolver" ? {...previo.result,reintento:true} : previo.result;
     }
     let result: Record<string, unknown> = {};
     let diagnosticoAviso: Record<string, unknown> | null = null;
@@ -332,6 +374,42 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
           where organization_id=${org} and producto_id=${id} and revision=${cmd.revision}`;
         result = { producto: id, revision: cmd.revision, publicada: true };
       }
+    } else if (cmd.action === "memoria") {
+      const c=await contexto(sql,actor,cmd.conversationId);
+      const datos=await guardarMemoria(sql,actor,cmd,String(c.contact_id));
+      if(!datos.length) return {resultadoNegocio:"sin_cambios",datos:0};
+      result={resultadoNegocio:"memoria_actualizada",datos:datos.length,
+        memoriaEvento:{...cmd,datos,contactoId:String(c.contact_id)}};
+    } else if (cmd.action === "consulta_resolver") {
+      exigirAdmin(actor);
+      result=await estadoConsulta(sql,actor,cmd);
+    } else if (cmd.action === "consulta_interna") {
+      const c=await contexto(sql,actor,cmd.conversationId);
+      const [origen]=await sql`select id from message where organization_id=${actor.organizationId}
+        and conversation_id=${cmd.conversationId} and id=${cmd.mensajeOrigenId}
+        and direction='in' and scope_kind='commercial' and created_at<=clock_timestamp()`;
+      if(!origen) throw new ComercialError('mensaje_origen_invalido',422);
+      const [anterior]=await sql`select e.id,e.data,coalesce(ultima.estado,'pendiente') as estado
+        from comercial_evento e left join lateral (
+          select coalesce(r.data->>'estado','resuelta') as estado from comercial_evento r
+          where r.organization_id=e.organization_id and r.action='consulta_resolver' and r.data->>'consultaId'=e.id
+          order by r.created_at desc,r.id desc limit 1
+        ) ultima on true
+        where e.organization_id=${actor.organizationId} and e.action='consulta_interna'
+          and e.data->>'conversationId'=${cmd.conversationId} and (e.data->>'mensajeOrigenId'=${cmd.mensajeOrigenId}
+          or (coalesce(ultima.estado,'pendiente')<>'resuelta' and e.data->>'proyecto'=${cmd.proyecto}
+            and e.data->>'tipo'=${cmd.tipo} and e.data->>'consulta'=${cmd.consulta}))
+        order by (e.data->>'mensajeOrigenId'=${cmd.mensajeOrigenId}) desc,e.created_at desc,e.id desc limit 1`;
+      if(anterior) {
+        if(anterior.data.proyecto!==cmd.proyecto || anterior.data.tipo!==cmd.tipo || anterior.data.consulta!==cmd.consulta)
+          throw new ComercialError('mensaje_origen_reutilizado',422);
+        const existente={consultaId:anterior.id,proyecto:cmd.proyecto,estado:anterior.estado,resultadoNegocio:'sin_cambios'};
+        await sql`insert into comercial_reintento(organization_id,actor,key,hash,result)
+          values(${actor.organizationId},${who},${cmd.requestKey},${hash},${JSON.stringify(existente)}::text::jsonb)`;
+        return existente;
+      }
+      result={consultaId:randomUUID(),proyecto:cmd.proyecto,estado:'pendiente',resultadoNegocio:'consulta_registrada',
+        contactoId:String(c.contact_id)};
     } else {
       let q: Record<string, unknown> | undefined;
       if (cmd.action === 'preparar' && !actor.userId) {
@@ -342,42 +420,58 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
         const [anterior]=await sql`select q.* from comercial_evento e join comercial_cotizacion q on q.organization_id=e.organization_id and q.id=e.cotizacion_id
           where e.organization_id=${actor.organizationId} and q.conversation_id=${cmd.conversationId} and e.action='preparar'
           and e.data->>'mensajeOrigenId'=${cmd.mensajeOrigenId} order by e.created_at desc limit 1`;
-        if(anterior){if(cmd.cotizacionId && cmd.cotizacionId!==anterior.id)throw new ComercialError('mensaje_origen_reutilizado',422);return estadoCotizacion(sql,actor.organizationId,anterior);}
+        if(anterior){if(cmd.cotizacionId && cmd.cotizacionId!==anterior.id)throw new ComercialError('mensaje_origen_reutilizado',422);return {...await estadoCotizacion(sql,actor.organizationId,anterior),resultadoNegocio:'sin_cambios'};}
         if(/\bno\s+(?:quiero|deseo|necesito|solicito|prepares?|generes?|registres?)\b[^.!?\n]{0,50}\b(?:cotiz\w*|propuesta|presupuesto)\b/iu.test(String(origen.text).normalize('NFD').replace(/[\u0300-\u036f]/g,'')))
           throw new ComercialError('cotizacion_no_solicitada',422);
-        const todas=await sql`select * from comercial_cotizacion where organization_id=${actor.organizationId} and conversation_id=${cmd.conversationId} order by created_at desc`;
-        const [activa]=await sql`select cotizacion_id from comercial_evento where organization_id=${actor.organizationId} and action='preparar'
-          and data->>'conversationId'=${cmd.conversationId} and data->>'mensajeOrigenId' is not null order by created_at desc limit 1`;
-        const seleccion=cmd.cotizacionId??activa?.cotizacion_id??(todas.length===1?todas[0]!.id:null);
-        const activaActual=todas.find(x=>x.id===(activa?.cotizacion_id??(todas.length===1?todas[0]!.id:null)));
-        let proyectoNuevoAcreditado=false;
-        if(activaActual){
-          const [nuevoProyecto]=await sql`select id from message where organization_id=${actor.organizationId} and conversation_id=${cmd.conversationId}
-            and direction='in' and scope_kind='commercial' and created_at>${activaActual.created_at} and created_at<=${origen.created_at}
-            and text ~* '(proyecto[[:space:]]+nuevo|nuevo[[:space:]]+proyecto|otro[[:space:]]+proyecto)' and text !~* '(no[[:space:]]+(es[[:space:]]+)?(un[[:space:]]+)?(proyecto[[:space:]]+nuevo|nuevo[[:space:]]+proyecto|otro[[:space:]]+proyecto))' order by created_at desc limit 1`;
-          if(nuevoProyecto){cmd.nuevaNegociacion=true;proyectoNuevoAcreditado=true;}
-        }
-
-        if(cmd.nuevaNegociacion && todas.length && !proyectoNuevoAcreditado && !/\b(otra|otro|nueva|nuevo|segunda|segundo|distint[oa]|diferente|ahora|cambi[oa])\b/iu.test(String(origen.text)))
-          throw new ComercialError('nueva_intencion_no_acreditada',422);
-        if(!cmd.nuevaNegociacion && todas.length){
-          q=todas.find(x=>x.id===seleccion);
-          if(!q)throw new ComercialError('seleccionar_negociacion',422);
-          if(!cmd.actualizarAlcance){
-            const actual=await estadoCotizacion(sql,actor.organizationId,q);
-            await sql`insert into comercial_evento(id,organization_id,cotizacion_id,actor,action,data) values(${randomUUID()},${actor.organizationId},${String(q.id)},${who},'preparar',${JSON.stringify(cmd)}::text::jsonb)`;
-            await sql`insert into comercial_reintento(organization_id,actor,key,hash,result) values(${actor.organizationId},${who},${cmd.requestKey},${hash},${JSON.stringify(actual)}::text::jsonb)`;
-            return actual;
-          }
+        const todas=await sql`select q.*,v.snapshot,v.created_at as version_created_at,proyecto.nombre as proyecto
+          from comercial_cotizacion q join comercial_version v
+          on v.organization_id=q.organization_id and v.cotizacion_id=q.id and v.version=q.version
+          left join lateral (select data->>'proyecto' as nombre from comercial_evento
+            where organization_id=q.organization_id and cotizacion_id=q.id and action='preparar'
+            and data->>'versionCreada' is not null and data->>'proyecto' is not null
+            order by created_at desc limit 1) proyecto on true
+          where q.organization_id=${actor.organizationId} and q.conversation_id=${cmd.conversationId}`;
+        if(cmd.nuevaNegociacion && (cmd.cotizacionId || cmd.actualizarAlcance))
+          throw new ComercialError('intencion_proyecto_incompatible',422);
+        if(cmd.cotizacionId || cmd.actualizarAlcance){
+          q=todas.find(x=>x.id===cmd.cotizacionId);
+          if(!q || !cmd.actualizarAlcance)throw new ComercialError('seleccionar_negociacion',422);
           if(cmd.version!==q.version)throw new ComercialError('version_desactualizada');
-          const [vigente]=await sql`select created_at from comercial_version where organization_id=${actor.organizationId} and cotizacion_id=${String(q.id)} and version=${Number(q.version)}`;
-          if(!vigente || new Date(origen.created_at).getTime()<new Date(vigente.created_at).getTime())throw new ComercialError('mensaje_anterior_a_version',422);
+          const snapshot=q.snapshot as Snapshot;
+          const anteriores=new Set(snapshot.conceptos.filter(({producto})=>producto.tipo!=='extra').map(({producto})=>producto.id));
+          const vigentes=await catalogo(sql,actor.organizationId);
+          const solicitados=cmd.propuesta.conceptos.filter(({productoId})=>vigentes.some(p=>p.id===productoId && p.tipo!=='extra'));
+          if(!solicitados.some(({productoId})=>anteriores.has(productoId)) ||
+            solicitados.some(({productoId})=>!anteriores.has(productoId)))
+            throw new ComercialError('alcance_de_otro_proyecto',422);
+          if(new Date(origen.created_at).getTime()<new Date(String(q.version_created_at)).getTime())
+            throw new ComercialError('mensaje_anterior_a_version',422);
+          const palabras = palabrasProyecto(String(origen.text));
+          if(q.proyecto) {
+            if(!cmd.proyecto || palabrasProyecto(cmd.proyecto).join(" ")!==palabrasProyecto(String(q.proyecto)).join(" "))
+              throw new ComercialError('alcance_de_otro_proyecto',422);
+            const candidatas=todas.filter(x=>x.proyecto && palabrasProyecto(String(x.proyecto))
+              .filter(p=>p.length>3).some(p=>palabras.includes(p)));
+            const porFolio=palabras.some(p=>[6,8].includes(p.length) && String(q!.id).startsWith(p)
+              && todas.filter(x=>String(x.id).startsWith(p)).length===1);
+            if(!porFolio && (candidatas.length!==1 || candidatas[0]?.id!==q.id))
+              throw new ComercialError('seleccionar_negociacion',422);
+          } else {
+            const [otroProyecto] = await sql`select id from message where organization_id=${actor.organizationId} and conversation_id=${cmd.conversationId}
+              and direction='in' and scope_kind='commercial' and created_at>${String(q.version_created_at)} and created_at<=${origen.created_at}
+              and text ~* '(proyecto[[:space:]]+nuevo|nuevo[[:space:]]+proyecto|otro[[:space:]]+proyecto)'
+              and text !~* '(no[[:space:]]+(es[[:space:]]+)?(un[[:space:]]+)?(proyecto[[:space:]]+nuevo|nuevo[[:space:]]+proyecto|otro[[:space:]]+proyecto))'
+              limit 1`;
+            if(otroProyecto) throw new ComercialError('seleccionar_negociacion',422);
+          }
           if(/^(s[ií]|ok|vale|de acuerdo|s[ií][,\s]+av[ií]same)[.!\s]*$/iu.test(String(origen.text).trim()))throw new ComercialError('cambio_alcance_no_acreditado',422);
+        } else if(todas.length && !cmd.nuevaNegociacion) {
+          throw new ComercialError('seleccionar_negociacion',422);
         } else if(!/cotiz|contrat|presupuesto|quiero|necesito|solicito/iu.test(String(origen.text))) {
-          const [previo] = !todas.length ? await sql`select direction,text,status,ai_generated from message
+          const [previo] = await sql`select direction,text,status,ai_generated from message
             where organization_id=${actor.organizationId} and conversation_id=${cmd.conversationId}
             and scope_kind='commercial' and created_at < ${origen.created_at}
-            order by created_at desc, id desc limit 1` : [];
+            order by created_at desc, id desc limit 1`;
           if (previo?.direction !== "out" || !previo.ai_generated ||
             !["sent","delivered","read"].includes(previo.status) || !confirmaPreparacion(String(origen.text ?? ""), String(previo.text ?? "")))
             throw new ComercialError("falta_solicitud_comercial",422);
@@ -390,7 +484,17 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       }
       if (cmd.action === "preparar" || cmd.action === "revisar") {
         if (q?.estado === "aceptada") throw new ComercialError("ya_aceptada");
+        const consultaId=cmd.action==="preparar"?cmd.consultaId:undefined;
+        if(consultaId && cmd.action==="preparar"){
+          const [consulta]=await sql`select data->>'proyecto' as proyecto from comercial_evento
+            where organization_id=${actor.organizationId} and id=${consultaId} and action='consulta_interna'
+            and data->>'conversationId'=${cmd.conversationId}`;
+          if(!consulta?.proyecto || !cmd.proyecto ||
+             palabrasProyecto(cmd.proyecto).join(" ")!==palabrasProyecto(consulta.proyecto).join(" "))
+            throw new ComercialError("alcance_de_otro_proyecto",422);
+        }
         const snapshot = calcular(cmd.propuesta, await catalogo(sql,actor.organizationId), new Date(), Boolean(actor.userId));
+        if(consultaId) snapshot.requiereAprobacion=true;
         const version = q ? Number(q.version) + 1 : 1;
         quoteId = q ? String(q.id) : randomUUID();
         // Toda revisión requiere decisión nueva, incluso con precios del catálogo aprobados.
@@ -402,6 +506,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
         } else await sql`update comercial_cotizacion set version=${version},estado=${estado},aprobada_version=null where organization_id=${actor.organizationId} and id=${quoteId}`;
         await sql`insert into comercial_version(id,organization_id,cotizacion_id,version,snapshot) values(${randomUUID()},${actor.organizationId},${quoteId},${version},${JSON.stringify(snapshot)}::text::jsonb)`;
         result = { cotizacionId: quoteId, negociacionId:quoteId, version, estado, snapshot,
+          resultadoNegocio: q ? 'revision_creada' : 'cotizacion_creada',
           folio: await folioVisible(sql, actor.organizationId, cmd.conversationId, quoteId),
           consentimiento:{registrado:false,preguntaPendiente:false} };
       } else if (q) {
@@ -462,6 +567,17 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
             if (usado) return {cotizacionId:quoteId,version:cmd.version,estado:q.estado,
               consentimiento:{registrado:false,preguntaPendiente:false},diagnosticoInc01:true,eventoId:usado.id};
             if (revalidarDiagnostico) return estadoCotizacion(sql,actor.organizationId,q);
+            const [consultaPosterior] = m && !origenVinculado ? await sql`select id from comercial_evento
+              where organization_id=${actor.organizationId} and action='consulta_interna'
+              and data->>'conversationId'=${cmd.conversationId} and created_at>${v!.created_at} and created_at<=${m.created_at}
+              order by created_at desc limit 1` : [];
+            if(m && consultaPosterior) {
+              const ref=referenciaAvisoExplicita(String(m.text));
+              if(!ref || ref.version!==cmd.version || (ref.id!==quoteId &&
+                (![6,8].includes(ref.id.length) || !quoteId.startsWith(ref.id) ||
+                  await hayColisionDeFolio(sql,actor.organizationId,cmd.conversationId,quoteId,ref.id))))
+                throw new ComercialError('consentimiento_de_otra_negociacion',422);
+            }
             // Sin el vínculo de creación, una frase espontánea no elige entre varias cotizaciones.
             const natural = m ? autorizacionAvisoNatural(String(m.text)) : null;
             const [alternativa]=m&&natural&&!origenVinculado?await sql`select 1 from comercial_cotizacion
@@ -657,11 +773,18 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       }
     }
     // Motivos de aprobación y referencias de evidencia permanecen internos.
-    const eventoId = randomUUID();
+    const eventoId = cmd.action === "consulta_interna" ? String(result.consultaId) : randomUUID();
     if (diagnosticoAviso) Object.assign(result, { diagnosticoInc01:true, eventoId });
     await sql`insert into comercial_evento(id,organization_id,cotizacion_id,actor,action,data)
-      values(${eventoId},${actor.organizationId},${quoteId},${who},${diagnosticoAviso?'diagnostico_consentimiento_inc01':cmd.action},${JSON.stringify(cmd.action==='preparar'?{...cmd,versionCreada:result.version}:diagnosticoAviso?{...cmd,diagnosticoInc01:diagnosticoAviso}:cmd)}::text::jsonb)`;
+      values(${eventoId},${actor.organizationId},${quoteId},${who},${diagnosticoAviso?'diagnostico_consentimiento_inc01':cmd.action},${JSON.stringify(cmd.action==='preparar'?{...cmd,versionCreada:result.version}:cmd.action==='consulta_interna'?{...cmd,contactoId:result.contactoId,estado:result.estado}:cmd.action==='memoria'?result.memoriaEvento:diagnosticoAviso?{...cmd,diagnosticoInc01:diagnosticoAviso}:cmd)}::text::jsonb)`;
+    if(cmd.action==='consulta_interna') delete result.contactoId;
+    if(cmd.action==='memoria') delete result.memoriaEvento;
     await sql`insert into comercial_reintento(organization_id,actor,key,hash,result) values(${actor.organizationId},${who},${cmd.requestKey},${hash},${JSON.stringify(result)}::text::jsonb)`;
     return result;
   });
+  if((cmd.action==="consulta_interna" || cmd.action==="consulta_resolver") &&
+    !("reintento" in resultado) && resultado.resultadoNegocio!=="sin_cambios") {
+    publish(actor.organizationId,{type:"comercial.consulta",data:{}});
+  }
+  return resultado;
 }

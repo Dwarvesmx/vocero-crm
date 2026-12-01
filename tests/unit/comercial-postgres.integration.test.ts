@@ -15,6 +15,7 @@ import { comandoSchema, type Actor, type Comando, type Producto, type Snapshot }
 import { GET as botGet, POST as botPost } from "@/app/api/bot/comercial/route";
 import { prepararAvisosComerciales, motivoBloqueoAviso } from "@/server/comercial/avisos";
 import { applyStatusUpdate } from "@/server/inbox/status";
+import { subscribe } from "@/server/events/bus";
 
 describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL descartable",()=>{
   const owner: Actor = {organizationId:"comercial-test",userId:"owner",role:"owner"};
@@ -46,6 +47,135 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     await call(owner,{action:"catalogo",producto:{...producto,id:"extra",tipo:"extra",unico:29000,compatibles:["estandar"]}});
   });
   afterAll(async()=>{await sql?.end();});
+  it("ECP y bandeja mantienen evidencia, concurrencia y continuidad por proyecto", async () => {
+    const org=owner.organizationId, hilo="ecp-laboratorio";
+    const actor={...bot,conversationId:hilo};
+    await sql`insert into contact(id,organization_id,wa_identity,name) values(${hilo},${org},${hilo},'Prospecto sintético')`;
+    await sql`insert into conversation(id,organization_id,contact_id,is_test) values(${hilo},${org},${hilo},false)`;
+    const entrada=async(text:string)=>{
+      const id=randomUUID();
+      await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind)
+        values(${id},${org},${hilo},'in',${text},'commercial')`;
+      return id;
+    };
+    const mensajeOrigenId=await entrada("Mi negocio es Bruma y tengo un presupuesto de $800 MXN");
+    const hecho={campo:"presupuesto",clase:"hecho_cliente",proyecto:"Difusión",valor:"$800 MXN",evidencia:"presupuesto de $800 MXN"};
+    const cmd={action:"memoria",conversationId:hilo,mensajeOrigenId,datos:[hecho]};
+    const guardados=await Promise.all([call(actor,cmd),call(actor,cmd)]);
+    expect(guardados.map(x=>x.resultadoNegocio).sort()).toEqual(["memoria_actualizada","sin_cambios"]);
+    await expect(call(actor,{...cmd,datos:[{...hecho,valor:"$2,000 MXN"}]})).rejects.toMatchObject({code:"memoria_sin_evidencia"});
+    const posterior=await entrada("Quiero explorar si me conviene hacer publicidad");
+    await call(actor,{...cmd,mensajeOrigenId:posterior,datos:[{...hecho,clase:"interpretacion",valor:"Podría ampliar el presupuesto",evidencia:"explorar si me conviene"}]});
+    const leido=await comercialLeer({...actor},hilo);
+    expect(leido.ecp).toMatchObject({nombre:"Prospecto sintético",memoria:expect.arrayContaining([
+      expect.objectContaining({clase:"hecho_cliente",valor:"$800 MXN"}),
+      expect.objectContaining({clase:"interpretacion",valor:"Podría ampliar el presupuesto"}),
+    ])});
+    expect(JSON.stringify(leido.ecp)).not.toContain("evidencia");
+    expect((await comercialLeer({...bot,conversationId:"segundo"},"segundo")).ecp?.memoria).toHaveLength(0);
+    await expect(comercialLeer({...actor,organizationId:"otra-org"},hilo)).rejects.toMatchObject({status:404});
+    const correccion=await entrada("Ahora son $900 MXN");
+    const confirmado=await entrada("Sigue en $800 MXN");
+    await call(actor,{...cmd,mensajeOrigenId:confirmado,datos:[{...hecho,evidencia:"Sigue en $800 MXN"}]});
+    const atrasado=await call(actor,{...cmd,mensajeOrigenId:correccion,datos:[{...hecho,valor:"$900 MXN",evidencia:"Ahora son $900 MXN"}]});
+    expect(atrasado.resultadoNegocio).toBe("sin_cambios");
+    const vigente=await comercialLeer(actor,hilo);
+    expect(vigente.ecp?.memoria.filter(d=>d.campo==="presupuesto" && d.clase==="hecho_cliente").map(d=>d.valor)).toEqual(["$800 MXN"]);
+
+    let avisos=0;
+    const cerrar=subscribe(org,e=>{if(e.type==="comercial.consulta")avisos++;});
+    const solicitud={action:"consulta_interna",conversationId:hilo,mensajeOrigenId:posterior,
+      proyecto:"Difusión",tipo:"disponibilidad",consulta:"¿Puede evaluarse esta campaña?",requestKey:randomUUID()};
+    try {
+      const alta=await call(actor,solicitud);
+      await call(actor,solicitud);
+      expect(avisos).toBe(1);
+      const consultaId=alta.consultaId;
+      const administrar={action:"consulta_resolver",conversationId:hilo,consultaId};
+      await expect(comercialLeer({...owner,role:"member"},hilo)).rejects.toMatchObject({status:403});
+      expect((await comercialLeer(owner,hilo)).consultas).toEqual([expect.objectContaining({id:consultaId,presupuesto:"$800 MXN",estado:"pendiente"})]);
+      await expect(call(actor,{...administrar,estado:"en_revision",revision:0})).rejects.toMatchObject({status:403});
+      await call(owner,{...administrar,estado:"en_revision",revision:0});
+      const repetida=await call(actor,{...solicitud,mensajeOrigenId:await entrada("Retomo mi consulta de difusión"),requestKey:randomUUID()});
+      expect(repetida).toMatchObject({consultaId,estado:"en_revision",resultadoNegocio:"sin_cambios"});
+      const ambos=await Promise.allSettled([
+        call(owner,{...administrar,estado:"requiere_informacion",revision:1,respuesta:"¿Qué canal te interesa?"}),
+        call(owner,{...administrar,estado:"requiere_informacion",revision:1,respuesta:"¿Qué canal te interesa?"}),
+      ]);
+      expect(ambos.filter(x=>x.status==="fulfilled")).toHaveLength(1);
+      expect((await comercialLeer({...actor},hilo)).consultas).toEqual([expect.objectContaining({proyecto:"Difusión",estado:"requiere_informacion"})]);
+      await call(owner,{...administrar,estado:"resuelta",revision:2,respuesta:"Podemos evaluar el alcance de la campaña."});
+      expect(await call(actor,solicitud)).toMatchObject({consultaId,estado:"resuelta",resultadoNegocio:"sin_cambios"});
+      const lista=(await comercialLeer({...actor},hilo)).consultas;
+      expect(lista).toEqual([expect.objectContaining({proyecto:"Difusión",estado:"resuelta",respuesta:"Podemos evaluar el alcance de la campaña."})]);
+      expect(lista?.[0]).not.toHaveProperty("responsable");
+      await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind,ai_generated,status)
+        values(${randomUUID()},${org},${hilo},'out','Sobre «Difusión»: Podemos evaluar el alcance de la campaña.','commercial',true,'sent')`;
+      const despues=await comercialLeer(owner,hilo);
+      expect(despues.consultas).toEqual([expect.objectContaining({estado:"comunicada",responsable:"Operador"})]);
+      expect(despues.cotizaciones).toHaveLength(0);
+      expect(despues.pedidos).toHaveLength(0);
+      expect(avisos).toBe(4);
+      const preparar={action:"preparar",conversationId:hilo,consultaId,
+        mensajeOrigenId:await entrada("Ahora quiero cotizar el alcance acordado para difusión"),
+        propuesta:{conceptos:[{productoId:"estandar",cantidad:1}]}};
+      await expect(call(actor,{...preparar,proyecto:"Otra campaña"})).rejects.toMatchObject({code:"alcance_de_otro_proyecto"});
+      const cotizada=await call(actor,{...preparar,proyecto:"Difusión"});
+      expect(cotizada).toMatchObject({estado:"pendiente",snapshot:{requiereAprobacion:true}});
+      await call(owner,{action:"decidir",conversationId:hilo,cotizacionId:cotizada.cotizacionId,version:1,
+        decision:"aprobar",motivo:"Confirmación del alcance sintético"});
+      expect((await comercialLeer(owner,hilo)).consultas).toEqual([expect.objectContaining({precioAutorizado:true})]);
+    } finally { cerrar(); }
+  });
+
+  it("LUK-AS02 conserva dos proyectos, trata HTTP 200 sin cambios y aísla la consulta administrativa", async () => {
+    const org = owner.organizationId;
+    const id = "luk-as02";
+    const actor: Actor = {...bot, conversationId:id};
+    await sql`insert into contact(id,organization_id,wa_identity,name) values(${id},${org},${id},'Sintético')`;
+    await sql`insert into conversation(id,organization_id,contact_id,is_test) values(${id},${org},${id},false)`;
+    const entrada = async (text: string) => {
+      const mensaje = randomUUID();
+      await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind)
+        values(${mensaje},${org},${id},'in',${text},'commercial')`;
+      return mensaje;
+    };
+    const linea = {productoId:"estandar",cantidad:1};
+    const anterior = await call(actor,{action:"preparar",conversationId:id,mensajeOrigenId:await entrada("Quiero cotizar el portal de biblioteca"),proyecto:"Biblioteca",propuesta:{conceptos:[linea]}});
+    expect(anterior).toMatchObject({resultadoNegocio:"cotizacion_creada",version:1});
+    const solicitud = await entrada("Quiero cotizar publicidad para un negocio de perfumes");
+    const propuesta = {conceptos:[],pendientes:[{descripcion:"Publicidad",solicitud:"Perfumes"}]};
+    await expect(call(actor,{action:"preparar",conversationId:id,mensajeOrigenId:solicitud,propuesta})).rejects.toMatchObject({code:"seleccionar_negociacion"});
+    await expect(call(actor,{action:"preparar",conversationId:id,mensajeOrigenId:solicitud,cotizacionId:anterior.cotizacionId,
+      version:1,actualizarAlcance:true,proyecto:"Perfumes",propuesta})).rejects.toMatchObject({code:"alcance_de_otro_proyecto"});
+    const consulta = await call(actor,{action:"consulta_interna",conversationId:id,mensajeOrigenId:solicitud,
+      proyecto:"Perfumes",tipo:"disponibilidad",consulta:"Confirmar servicio de difusión"});
+    expect(consulta).toMatchObject({resultadoNegocio:"consulta_registrada"});
+    const reinicio = await comercialLeer({...actor},id);
+    expect(reinicio).toMatchObject({negociacionActiva:null,consultaActiva:{proyecto:"Perfumes",estado:"pendiente"}});
+    expect(reinicio.cotizaciones).toHaveLength(1);
+    const consentimiento = await entrada("Sí, avísame por este WhatsApp cuando aprueben la publicidad");
+    await expect(call(actor,{action:"solicitar_aprobacion",conversationId:id,cotizacionId:anterior.cotizacionId,version:1,
+      mensajeAvisoId:consentimiento})).rejects.toMatchObject({code:"consentimiento_de_otra_negociacion"});
+    await expect(call(actor,{action:"consulta_resolver",conversationId:id,consultaId:consulta.consultaId,respuesta:"Revisada"})).rejects.toMatchObject({code:"sin_permiso"});
+    await call(owner,{action:"consulta_resolver",conversationId:id,consultaId:consulta.consultaId,respuesta:"Disponibilidad por confirmar"});
+    expect(await comercialLeer({...actor},id)).toMatchObject({consultaActiva:{estado:"resuelta",respuesta:"Disponibilidad por confirmar"}});
+    const nuevaEntrada = await entrada("Quiero cotizar el portal de la asociación deportiva");
+    const nuevo = {action:"preparar",conversationId:id,mensajeOrigenId:nuevaEntrada,nuevaNegociacion:true,
+      proyecto:"Asociación deportiva",propuesta:{conceptos:[linea]}};
+    const segunda = await call(actor,nuevo);
+    expect(segunda).toMatchObject({resultadoNegocio:"cotizacion_creada",version:1});
+    expect(segunda.cotizacionId).not.toBe(anterior.cotizacionId);
+    expect(await call(actor,nuevo)).toMatchObject({resultadoNegocio:"sin_cambios",cotizacionId:segunda.cotizacionId});
+    const cambios = await entrada("Quiero ampliar el portal de la biblioteca");
+    const revision = await call(actor,{action:"preparar",conversationId:id,mensajeOrigenId:cambios,actualizarAlcance:true,
+      cotizacionId:anterior.cotizacionId,version:1,proyecto:"Biblioteca",propuesta:{conceptos:[{...linea,cantidad:2}]}});
+    expect(revision).toMatchObject({resultadoNegocio:"revision_creada",cotizacionId:anterior.cotizacionId,version:2});
+    expect(await comercialLeer({...actor},id,String(segunda.cotizacionId))).toMatchObject({resultadoNegocio:"consulta_recuperada",
+      cotizaciones:[expect.objectContaining({proyecto:"Asociación deportiva",version:1})]});
+    expect(await sql`select version from comercial_version where cotizacion_id=${String(anterior.cotizacionId)} order by version`).toEqual([{version:1},{version:2}]);
+  });
+
   it("MOTO-01 política de revisión conserva el menú estándar, exige resolver excepciones y protege inclusiones", async () => {
     const historica = await preparar();
     const menu = {...producto,id:"menu",nombre:"Menú sintético",unico:129000,
@@ -297,7 +427,11 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     expect(await comercialLeer(bot,'conv')).toMatchObject({negociacionActiva:null,nuevoProyectoPendiente:true});
     const origen=randomUUID();await sql`insert into message(id,organization_id,conversation_id,direction,text) values(${origen},${owner.organizationId},'conv','in','Prepara una cotización. También autorizo que me avises por este WhatsApp cuando esté aprobada. ¿El precio es definitivo?')`;
     const cmd=comandoSchema.parse({action:'preparar',requestKey:randomUUID(),conversationId:'conv',mensajeOrigenId:origen,cotizacionId:anterior.cotizacionId,version:1,actualizarAlcance:true,propuesta:{conceptos:[{productoId:'estandar',cantidad:1}],especial:'Revisión necesaria'}});
-    const [a,b]=await Promise.all([comercialEjecutar(bot,structuredClone(cmd)),comercialEjecutar(bot,structuredClone(cmd))]);
+    if(cmd.action!=="preparar")throw Error("Contrato de preparación");
+    await expect(comercialEjecutar(bot,cmd)).rejects.toMatchObject({code:"seleccionar_negociacion"});
+    const {cotizacionId:_anterior,version:_version,actualizarAlcance:_revision,...nueva}=cmd;
+    const nuevo=comandoSchema.parse({...nueva,nuevaNegociacion:true});
+    const [a,b]=await Promise.all([comercialEjecutar(bot,structuredClone(nuevo)),comercialEjecutar(bot,structuredClone(nuevo))]);
     expect(a.cotizacionId).not.toBe(anterior.cotizacionId);expect(a.cotizacionId).toBe(b.cotizacionId);expect(a.version).toBe(1);
     expect((await comercialLeer(bot,'conv',anterior.cotizacionId)).cotizaciones[0]!.version).toBe(1);
     const ref={conversationId:'conv',cotizacionId:a.cotizacionId,version:1};
@@ -409,7 +543,7 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
           await sql`insert into conversation(id,organization_id,contact_id,is_test) values(${conv},${owner.organizationId},${contact},false)`;
           let quote=null;
           if(body.estado){
-            const actor={...bot,conversationId:conv};const q=await call(actor,{action:'preparar',conversationId:conv,propuesta:{conceptos:[{productoId:'citas',cantidad:1}]}});
+            const actor={...bot,conversationId:conv};const q=await call(actor,{action:'preparar',conversationId:conv,propuesta:{conceptos:[{productoId:body.proyecto==='web'?'web':'citas',cantidad:1}]}});
             quote=q.cotizacionId;const ref={conversationId:conv,cotizacionId:quote,version:1};
             await call(actor,{action:'solicitar_aprobacion',...ref});
             if(body.estado==='aprobada')await call(owner,{action:'decidir',...ref,decision:'aprobar',motivo:'Prueba sintética aprobada'});
@@ -425,7 +559,12 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
         const headers={'x-api-key':process.env.BOT_API_KEY!,'content-type':'application/json'};
         if(req.url?.startsWith('/fixture/state')){
           const conversationId=new URL('http://local'+req.url).searchParams.get('conversationId')!;
-          const state=await comercialLeer({...bot,conversationId},conversationId);res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(state));return;
+          if(!conversationId.startsWith('real-model-'))throw Error('Fuera de fixture');
+          const state=await comercialLeer({...bot,conversationId},conversationId);
+          const eventos=await sql`select action,cotizacion_id from comercial_evento where organization_id=${owner.organizationId}
+            and data->>'conversationId'=${conversationId}`;
+          state.eventos=eventos;
+          res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(state));return;
         }
         const request=new Request('http://127.0.0.1'+req.url,{method:req.method,headers,...(req.method==='POST'?{body:raw}:{})});
         const response=req.method==='GET'?await botGet(request):await botPost(request);
@@ -436,7 +575,7 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     try{
       const address=server.address();if(!address||typeof address==='string')throw Error('Puerto local ausente');
       await new Promise<void>((yes,no)=>{
-        const child=spawn(resolve('../tmp/nea-test-venv/Scripts/python.exe'),['tests/comercial_asesor_modelo_real.py',`http://127.0.0.1:${address.port}`,process.env.COMERCIAL_REAL_MODEL??'google/gemini-3-flash-preview',process.env.COMERCIAL_REAL_CASES??''],{cwd:resolve(process.env.NEA_COMERCIAL_PATH??'../nea-comercial-v1'),windowsHide:true,env:{...process.env,PYTHONPATH:resolve(process.env.NEA_COMERCIAL_PATH??'../nea-comercial-v1')}});
+        const child=spawn(resolve(process.env.CIRCUITO_PYTHON??'../tmp/nea-test-venv/Scripts/python.exe'),['tests/comercial_asesor_modelo_real.py',`http://127.0.0.1:${address.port}`,process.env.COMERCIAL_REAL_MODEL??'google/gemini-3-flash-preview',process.env.COMERCIAL_REAL_CASES??''],{cwd:resolve(process.env.NEA_COMERCIAL_PATH??'../nea-comercial-v1'),windowsHide:true,env:{...process.env,PYTHONPATH:resolve(process.env.NEA_COMERCIAL_PATH??'../nea-comercial-v1')}});
         let error='';child.stdout.on('data',c=>process.stdout.write(c));child.stderr.on('data',c=>error+=c);child.on('error',no);child.on('exit',code=>code===0?yes():no(Error(error.slice(-7000))));
       });
     }finally{await new Promise<void>((yes,no)=>server.close(e=>e?no(e):yes()));}
@@ -480,26 +619,27 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     const origen=await mensaje('Tengo una estética y quiero cotizar Servicios y Citas');
     const cmd={action:'preparar',conversationId:'estetica',mensajeOrigenId:origen,propuesta};
     const requestKey=randomUUID();
-    const [a,b]=await Promise.all([call(actor,{...cmd,requestKey}),call(actor,cmd)]);expect(a).toEqual(b);expect(a.snapshot).toMatchObject({subtotalUnico:249000});
+    const [a,b]=await Promise.all([call(actor,{...cmd,requestKey}),call(actor,cmd)]);expect(a.cotizacionId).toBe(b.cotizacionId);expect([a.resultadoNegocio,b.resultadoNegocio].sort()).toEqual(['cotizacion_creada','sin_cambios']);expect(a.snapshot).toMatchObject({subtotalUnico:249000});
     const id=String(a.cotizacionId);const ref={conversationId:'estetica',cotizacionId:id,version:1};
     await call(actor,{action:'solicitar_aprobacion',...ref});
     const sinPregunta=await mensaje('Sí quiero');await expect(call(actor,{action:'solicitar_aprobacion',...ref,mensajeAvisoId:sinPregunta})).rejects.toMatchObject({code:'consentimiento_no_acreditado'});
     await mensaje('¿Te aviso por este WhatsApp cuando tu cotización esté autorizada?','out');
     const si=await mensaje('Sí quiero');const permisos=await Promise.all([call(actor,{action:'solicitar_aprobacion',...ref,mensajeAvisoId:si}),call(actor,{action:'solicitar_aprobacion',...ref,mensajeAvisoId:si})]);for(const permiso of permisos)expect(permiso).toMatchObject({consentimiento:{registrado:true}});
-    const corto=await mensaje('Sí, avísame');expect(await call(actor,{...cmd,mensajeOrigenId:corto})).toMatchObject({cotizacionId:id,version:1,consentimiento:{registrado:true}});
+    const corto=await mensaje('Sí, avísame');await expect(call(actor,{...cmd,mensajeOrigenId:corto})).rejects.toMatchObject({code:'seleccionar_negociacion'});
     await call(actor,{action:'solicitar_aprobacion',...ref,mensajeAvisoId:corto});
     const [conteo]=await sql`select count(*)::int n from comercial_evento where cotizacion_id=${id} and action='solicitar_aprobacion' and data->>'mensajeAvisoId' is not null`;expect(conteo!.n).toBe(1);
     const consulta=await comercialLeer(actor,'estetica');expect(consulta.cotizaciones).toHaveLength(1);expect(consulta.cotizaciones[0]!.consentimiento).toMatchObject({registrado:true});
     await call(owner,{action:'decidir',...ref,decision:'aprobar',motivo:'Revisión sintética'});
     expect(await call(actor,{action:'solicitar_aprobacion',...ref,mensajeAvisoId:corto})).toMatchObject({estado:'aprobada',consentimiento:{registrado:true}});
-    const seguir=await mensaje('Sigo esperando, no cambia la solicitud');expect(await call(actor,{...cmd,mensajeOrigenId:seguir})).toMatchObject({cotizacionId:id,version:1});
-    const cambio=await mensaje('Agrega una segunda unidad a esta misma propuesta');const revisar={...cmd,mensajeOrigenId:cambio,actualizarAlcance:true,version:1,propuesta:{conceptos:[{productoId:'citas-prueba',cantidad:2}]}};
+    const seguir=await mensaje('Sigo esperando, no cambia la solicitud');await expect(call(actor,{...cmd,mensajeOrigenId:seguir})).rejects.toMatchObject({code:'seleccionar_negociacion'});
+    expect(await comercialLeer(actor,'estetica',id)).toMatchObject({resultadoNegocio:'consulta_recuperada'});
+    const cambio=await mensaje('Agrega una segunda unidad a esta misma propuesta');const revisar={...cmd,mensajeOrigenId:cambio,cotizacionId:id,actualizarAlcance:true,version:1,propuesta:{conceptos:[{productoId:'citas-prueba',cantidad:2}]}};
     const v2=await call(actor,revisar);expect(v2).toMatchObject({cotizacionId:id,version:2,estado:'pendiente',consentimiento:{registrado:false}});expect(await call(actor,revisar)).toMatchObject({version:2});expect(await call(actor,{...cmd,requestKey})).toMatchObject({version:2,consentimiento:{registrado:false}});
     await expect(call(actor,{action:'solicitar_aprobacion',...ref})).rejects.toMatchObject({code:'version_desactualizada'});
-    const viejo=await mensaje('Agrega un detalle a la versión vieja');await expect(call(actor,{...cmd,mensajeOrigenId:viejo,actualizarAlcance:true,version:1})).rejects.toMatchObject({code:'version_desactualizada'});
+    const viejo=await mensaje('Agrega un detalle a la versión vieja');await expect(call(actor,{...cmd,mensajeOrigenId:viejo,cotizacionId:id,actualizarAlcance:true,version:1})).rejects.toMatchObject({code:'version_desactualizada'});
     const segunda=await mensaje('Quiero otra cotización para un proyecto distinto');const otra=await call(actor,{...cmd,mensajeOrigenId:segunda,nuevaNegociacion:true});expect(otra.cotizacionId).not.toBe(id);
     const proyecto=await mensaje('Ahora quiero cotizar una cafetería como nuevo proyecto');const tercera=await call(actor,{...cmd,mensajeOrigenId:proyecto,nuevaNegociacion:true});expect(tercera.cotizacionId).not.toBe(otra.cotizacionId);
-    const ambiguo=await mensaje('Sí');await expect(call(actor,{...cmd,mensajeOrigenId:ambiguo,nuevaNegociacion:true})).rejects.toMatchObject({code:'nueva_intencion_no_acreditada'});
+    const ambiguo=await mensaje('Sí');await expect(call(actor,{...cmd,mensajeOrigenId:ambiguo,nuevaNegociacion:true})).rejects.toMatchObject({code:'falta_solicitud_comercial'});
     await expect(call(bot,{...cmd,conversationId:'conv',mensajeOrigenId:origen})).rejects.toMatchObject({code:'mensaje_origen_invalido'});
     expect((await comercialLeer(actor,'estetica')).cotizaciones).toHaveLength(3);
   });

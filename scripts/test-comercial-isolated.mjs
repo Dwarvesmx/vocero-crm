@@ -7,6 +7,9 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 
 // No carga .env, no conecta clústeres existentes ni usa credenciales reales.
+if(process.argv.includes("--luk-as02-modelo") &&
+  (process.env.COMERCIAL_REAL_MODEL_TEST!=="1" || !process.env.NEA_MODELO_ENV))
+  throw Error("El ensayo LUK-AS02 requiere NEA_MODELO_ENV y COMERCIAL_REAL_MODEL_TEST=1");
 const parent=resolve("../tmp");mkdirSync(parent,{recursive:true});
 const dir=mkdtempSync(join(parent,"comercial-pg-")),data=join(dir,"data");
 const password=randomBytes(24).toString("hex"),passfile=join(dir,"init-pw");
@@ -44,7 +47,18 @@ try{
   if(count.n!==journal.entries.length||sentinel.name!=="Registro previo sintético")throw Error("Migración no conserva base");
   console.log(`Última migración aplicada y reejecutada; journal ${count.n}, fila previa conservada.`);
  }finally{await sql.end();}
- if(process.argv.includes("--moto-politica")){
+ if(process.argv.includes("--luk-as02-modelo")){
+  ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","Asesor: modelo autónomo real"],{
+   ...local,COMERCIAL_REAL_CASES:"perfumes_luk_as02",COMERCIAL_REAL_MODEL:"z-ai/glm-5.3-flash",
+   NEA_COMERCIAL_PATH:resolve(process.env.NEA_COMERCIAL_PATH??"../nea-moto01-operativo"),
+   CIRCUITO_PYTHON:resolve(process.env.CIRCUITO_PYTHON??"../nea-test-venv/Scripts/python.exe"),
+   ...(process.env.NEA_MODELO_ENV && {NEA_MODELO_ENV:process.env.NEA_MODELO_ENV})});
+ } else if(process.argv.includes("--luk-as02-cierre")){
+  ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","ECP y bandeja|LUK-AS02 conserva"],local);
+ } else if(process.argv.includes("--luk-as02")){
+  ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","LUK-AS02|MOTO-01 política|MOTO-01 consulta solo versiones|INC-01|Negociación estable|Nuevo proyecto anunciado|precio aprobado y reintento"],local);
+  ejecutar(resolve("../nea-test-venv/Scripts/python.exe"),["-m","pytest","-q","../nea-moto01-operativo/tests/test_consumo_luk_as02.py"],{...local,PYTHONPATH:resolve("../nea-moto01-operativo")});
+ } else if(process.argv.includes("--moto-politica")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","MOTO-01 política|MOTO-01 consulta solo versiones"],local);
  } else if(process.argv.includes("--moto-refs")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","MOTO-01 consulta solo versiones"],local);
@@ -65,18 +79,18 @@ try{
    ZERNIO_NEA_DISPATCH_ENABLED:"true",ZERNIO_NEA_RESPONSE_ID_ENABLED:"true",ZERNIO_NEA_AUTO_ENABLED:"true",
    CIRCUITO_PYTHON:resolve(process.env.CIRCUITO_PYTHON??"../tmp/nea-test-venv/Scripts/python.exe"),
    CIRCUITO_REPORT:resolve(process.env.CIRCUITO_REPORT??(general?"../tmp/evidencia-clip-07.json":metodos?"../tmp/evidencia-clip-06-paralelo.json":process.argv.includes("--clip-auto")?"../tmp/evidencia-clip-04.json":clip?"../tmp/evidencia-clip-01.json":"../tmp/evidencia-lukas-circuito.json"))});
- } else if(!process.argv.includes("--ui-only")){
+ } else if(!process.argv.includes("--ui-only") && !process.argv.includes("--luk-as02-ui")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","tests/unit/nav.test.ts"],local);
   ejecutar(process.execPath,["node_modules/typescript/bin/tsc","--noEmit"],local);
   ejecutar(process.execPath,["node_modules/eslint/bin/eslint.js","src/server/comercial","src/components/comercial","src/app/api/comercial","src/app/api/bot/comercial","src/app/(app)/comercial","tests/unit/comercial-postgres.integration.test.ts"],local);
  }
  if(process.argv.includes("--build"))ejecutar(process.execPath,["node_modules/next/dist/bin/next","build"],local);
- if(process.argv.includes("--browser")){
+ if(process.argv.includes("--browser") || process.argv.includes("--luk-as02-ui")){
   // Base nueva de UI, auth real. No comparte prospectos con los tests del dominio.
   const create=postgres(dsn,{max:1,onnotice(){}});
   await create`create database comercial_ui`;await create.end();
   const ui={...local,DATABASE_URL:dsn.replace("/postgres","/comercial_ui"),COMERCIAL_BOT_ORG_ID:"disabled-for-ui",
-     CLIP_TEST:process.argv.includes("--clip")?"1":"0",MOTO_ONLY:process.argv.includes("--moto-ui")?"1":"0"};
+     LUK_AS02_UI:process.argv.includes("--luk-as02-ui")?"1":"0",CLIP_TEST:process.argv.includes("--clip")?"1":"0",MOTO_ONLY:process.argv.includes("--moto-ui")?"1":"0"};
   const dbui=postgres(ui.DATABASE_URL,{max:1,onnotice(){},connection:{TimeZone:"UTC"}});
   try{await migrate(drizzle(dbui),{migrationsFolder:resolve("drizzle")});}finally{await dbui.end();}
   const logPath=join(dir,"next-local.log"),logFd=openSync(logPath,"a");

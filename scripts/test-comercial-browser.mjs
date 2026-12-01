@@ -17,7 +17,28 @@ try{
  const org=member.organization_id;
  await sql`insert into contact(id,organization_id,wa_identity,name) values('ui-contact',${org},'525500000000','Cliente sintético')`;
  await sql`insert into conversation(id,organization_id,contact_id) values('ui-conv',${org},'ui-contact')`;
- if (process.env.CLIP_TEST === "1") {
+ if (process.env.LUK_AS02_UI === "1") {
+   await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind)
+     values('ui-consulta-origen',${org},'ui-conv','in','¿Pueden evaluar esta campaña?','commercial')`;
+   const datos={conversationId:"ui-conv",contactoId:"ui-contact",mensajeOrigenId:"ui-consulta-origen",
+     proyecto:"Campaña de muestra",tipo:"disponibilidad",consulta:"¿Pueden evaluar esta campaña?"};
+   await sql`insert into comercial_evento(id,organization_id,actor,action,data)
+     values('ui-consulta',${org},'bot:ui-conv','consulta_interna',${JSON.stringify(datos)}::text::jsonb)`;
+   await page.setViewportSize({width:390,height:844});
+   const carga=page.waitForResponse(r=>r.url().endsWith("/api/comercial")&&r.request().method()==="GET"&&r.ok());
+   await page.goto(origin+"/comercial");
+   assert.equal((await (await carga).json()).consultas[0]?.proyecto,"Campaña de muestra");
+   await page.getByRole("button",{name:/Consultas internas/}).click();
+   await page.getByRole("heading",{name:"Campaña de muestra"}).waitFor();
+   await page.getByRole("button",{name:"Tomar en revisión"}).click();
+   await page.getByText("En revisión",{exact:true}).waitFor();
+   await page.getByRole("textbox",{name:"Respuesta para el prospecto"}).fill("Podemos revisar los materiales de tu campaña.");
+   await page.getByRole("button",{name:"Guardar resolución"}).click();
+   await page.getByText("Resolución emitida",{exact:true}).waitFor();
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+   assert.deepEqual(errors,[]);
+   console.log("Consultas internas: lectura, toma y resolución mediante sesión real de Vocero en Chrome a 390 px.");
+ } else if (process.env.CLIP_TEST === "1") {
    const quote="ui-clip-cotizacion", pedido="ui-clip-pedido";
    const publicId="e1961597-eccd-4bf5-94f3-c343d529caaa", link="https://pago.clip.mx/"+publicId;
    await sql`insert into message(id,organization_id,conversation_id,direction,text)
@@ -215,7 +236,8 @@ try{
  const csrf=await context.request.post(origin+"/api/comercial",{headers:{origin:"https://evil.example.com"},data:{action:"sembrar",requestKey:"csrf-denied"}});assert.equal(csrf.status(),403);
  const anonymous=await browser.newContext();assert.equal((await anonymous.request.get(origin+"/api/comercial")).status(),401);await anonymous.close();
  assert.deepEqual(errors,[]);
- if(process.env.MOTO_ONLY==="1")console.log("UI real: borrador y publicación de ficha MOTO-01, permisos y CSRF aprobados.");
+ if(process.env.LUK_AS02_UI==="1")console.log("Consultas internas: permisos y CSRF comprobados.");
+ else if(process.env.MOTO_ONLY==="1")console.log("UI real: borrador y publicación de ficha MOTO-01, permisos y CSRF aprobados.");
  else if(process.env.CLIP_TEST!=="1")console.log("UI real: catálogo → aprobación v2 → aceptación → contratación → enlace → pago con evidencia; permisos/CSRF y capturas 1440/390 aprobados.");
  await context.close();
 }finally{await browser.close();await sql.end();}

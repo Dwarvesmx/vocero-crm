@@ -55,13 +55,26 @@ export const propuestaSchema = z.object({
   if (!p.conceptos.length && !(p.pendientes?.length)) ctx.addIssue({code:'custom',message:'Agrega un concepto o una solicitud pendiente'});
 });
 export type Propuesta = z.infer<typeof propuestaSchema>;
+export const camposEcp = ["negocio","giro","caracteristicas","canales","necesidad","problema","objetivo","recursos",
+  "presupuesto","flexibilidad","objecion","preferencia","interes","compromiso_cliente","siguiente_paso"] as const;
+export const clasesEcp = ["hecho_cliente","interpretacion","intencion","por_confirmar"] as const;
+const datoEcp = z.object({campo:z.enum(camposEcp),clase:z.enum(clasesEcp),
+  valor:z.string().trim().min(2).max(160), evidencia:z.string().trim().min(2).max(200),
+  proyecto:z.string().trim().min(3).max(80).optional()}).strict();
+export const tiposConsulta = ["disponibilidad","precio","alcance","alternativas","descuento","facilidades","condiciones"] as const;
 export const comandoSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("sembrar"), requestKey: id }).strict(),
   z.object({ action: z.literal("conciliar_catalogo"), requestKey: id, esperado: z.array(productoSchema).max(1000), confirmar: z.literal(true) }).strict(),
   z.object({ action: z.literal("catalogo"), requestKey: id, producto: productoSchema }).strict(),
   z.object({ action: z.literal("ficha_borrador"), requestKey: id, producto: productoSchema.required({ficha:true}) }).strict(),
   z.object({ action: z.literal("ficha_publicar"), requestKey: id, productoId: id, revision: z.number().int().positive() }).strict(),
-  z.object({ action: z.literal("preparar"), requestKey: id, conversationId: id, propuesta: propuestaSchema, mensajeOrigenId: id.optional(), cotizacionId: id.optional(), nuevaNegociacion: z.boolean().optional(), actualizarAlcance: z.boolean().optional(), version:z.number().int().positive().optional() }).strict(),
+  z.object({ action: z.literal("preparar"), requestKey: id, conversationId: id, propuesta: propuestaSchema, mensajeOrigenId: id.optional(), cotizacionId: id.optional(), consultaId:id.optional(), nuevaNegociacion: z.boolean().optional(), actualizarAlcance: z.boolean().optional(), version:z.number().int().positive().optional(), proyecto: z.string().trim().min(3).max(120).optional() }).strict(),
+  z.object({ action: z.literal("memoria"), requestKey:id, conversationId:id, mensajeOrigenId:id,
+    datos:z.array(datoEcp).min(1).max(4) }).strict(),
+  z.object({ action: z.literal("consulta_interna"), requestKey: id, conversationId: id, mensajeOrigenId: id, proyecto: z.string().trim().min(3).max(120), tipo: z.enum(tiposConsulta), consulta: z.string().trim().min(3).max(600) }).strict(),
+  z.object({ action: z.literal("consulta_resolver"), requestKey: id, conversationId: id, consultaId: id,
+    estado:z.enum(["en_revision","requiere_informacion","resuelta"]).optional(),
+    revision:z.number().int().nonnegative().optional(), respuesta: z.string().trim().min(3).max(600).optional() }).strict(),
   z.object({ action: z.literal("revisar"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), propuesta: propuestaSchema }).strict(),
   z.object({ action: z.literal("decidir"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), decision: z.enum(["aprobar", "rechazar"]), motivo: texto }).strict(),
   z.object({ action: z.literal("solicitar_aprobacion"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), mensajeAvisoId: id.optional(), eventoDiagnosticoId: id.optional() }).strict(),

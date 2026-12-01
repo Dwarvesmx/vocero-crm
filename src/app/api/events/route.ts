@@ -1,4 +1,5 @@
 import { requireSession, UnauthorizedError } from "@/lib/auth/session";
+import { canConfigure } from "@/lib/auth/roles";
 import { subscribe } from "@/server/events/bus";
 
 /**
@@ -38,6 +39,7 @@ export async function GET(req: Request) {
       send(`: conectado\n\n`);
 
       const unsubscribe = subscribe(organizationId, (event) => {
+        if(event.type==="comercial.consulta" && !canConfigure(session.role)) return;
         send(
           `event: ${event.type}\n` +
             `id: ${Date.now()}\n` +

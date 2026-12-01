@@ -8,6 +8,7 @@ import { EventEmitter } from "node:events";
 
 export type SseEvent =
   | { type: "message.new"; data: { conversationId: string; message: unknown } }
+  | { type: "comercial.consulta"; data: Record<string, never> }
   | {
       type: "message.status";
       data: {

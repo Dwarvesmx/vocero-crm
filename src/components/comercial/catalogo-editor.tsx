@@ -5,7 +5,7 @@ import { Boxes, CheckCircle2, ClipboardList, Layers3, Percent, Tag } from "lucid
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { centavosAMxn, mxnACentavos } from "@/lib/mxn";
-import { familias, productoSchema, type Producto } from "@/server/comercial/contracts";
+import { familias, politicaRevisionDe, productoSchema, type Producto } from "@/server/comercial/contracts";
 
 export const nombresFamilia: Record<string, string> = {
   presencia_digital: "Presencia digital", comercio: "Comercio electrónico", crm_ia: "CRM e inteligencia artificial",
@@ -17,6 +17,10 @@ export const nombresTipo: Record<Producto["tipo"], string> = {
 };
 export const nombresPrecio: Record<Producto["precioEstado"], string> = {
   pendiente: "Precio pendiente", orientativo: "Precio orientativo", aprobado: "Precio autorizado",
+};
+const nombresRevision = {
+  obligatoria: "Revisión obligatoria",
+  alta_estandar_confirmada: "Alta estándar confirmada por administración",
 };
 const mxn = new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN", trailingZeroDisplay: "stripIfInteger" });
 export const importeFicha = (valor: number | null) => valor === null ? "Pendiente" : `${mxn.format(valor / 100)} MXN`;
@@ -74,10 +78,12 @@ export function ResumenFicha({ producto: p, incluidos = p.ficha?.incluyeIds.leng
   producto: Producto; incluidos?: number; promocion?: string;
 }) {
   const publicada = p.ficha?.promocion;
+  const politica = politicaRevisionDe(p);
   return <dl className="grid gap-3 text-sm sm:grid-cols-2">
     <div><dt>Concepto</dt><dd className="font-medium">{p.nombre} <span className="text-muted-foreground">· {p.id}</span></dd></div>
     <div><dt>Precio inicial</dt><dd className="flex flex-wrap gap-x-2 font-medium"><span className="whitespace-nowrap">{importeFicha(p.unico)}</span><span>{nombresPrecio[p.precioEstado]}</span></dd></div>
     <div><dt>Mensualidad</dt><dd>{p.mensual === 0 ? "Sin mensualidad" : importeFicha(p.mensual)}</dd></div>
+    <div><dt>Revisión comercial</dt><dd>{politica ? nombresRevision[politica] : "Reglas generales"}</dd></div>
     <div><dt>Alcance</dt><dd className="break-words">{Object.entries(p.limites).map(([k,v]) => `${k} ${v}`).join(" · ") || "Sin límites definidos"}<br />{p.caracteristicas.length} características · {p.exclusiones.length} exclusiones</dd></div>
     <div><dt>Relaciones</dt><dd>{p.compatibles.length} compatibles · {incluidos} incluidos</dd></div>
     <div><dt>Promoción</dt><dd className="break-words">{promocion ?? (publicada ? `${publicada.nombre} · Descuento de ${importeFicha(publicada.descuento)}` : "Sin promoción")}</dd>
@@ -94,6 +100,7 @@ export function CatalogoEditor({ producto: original, productos, codigos, version
   const [seccion, setSeccion] = useState(0);
   const [familia, setFamilia] = useState<string>(original.ficha?.familia ?? "");
   const [incluidos, setIncluidos] = useState(original.ficha?.incluyeIds ?? []);
+  const [politicaRevision, setPoliticaRevision] = useState(original.ficha?.politicaRevision ?? "");
   const [limites, setLimites] = useState(() => Object.entries(original.limites).map(([nombre, valor]) => ({ nombre, valor: String(valor) })));
   const [precios, setPrecios] = useState({
     unico: centavosAMxn(original.unico) ?? "", mensual: centavosAMxn(original.mensual) ?? "",
@@ -141,6 +148,7 @@ export function CatalogoEditor({ producto: original, productos, codigos, version
         caracteristicas: producto.caracteristicas.map(s => s.trim()).filter(Boolean), exclusiones: producto.exclusiones.map(s => s.trim()).filter(Boolean),
         limites: Object.fromEntries(limites.map(r => [r.nombre, Number(r.valor)])),
         ficha: { familia, incluyeIds: incluidos, ...(original.ficha?.version && { version: original.ficha.version }),
+          ...(politicaRevision && { politicaRevision }),
           ...(independiente !== null && { independiente: { unico: independiente, mensual: mensualIndependiente } }),
           ...(usaPromo && { promocion: { nombre: promocion.nombre.trim(), ...(promocion.condiciones.trim() && { condiciones: promocion.condiciones.trim() }), descuento,
             desde: fechaPromo(promocion.desde, originalPromo?.desde), hasta: fechaPromo(promocion.hasta, originalPromo?.hasta) } }),
@@ -189,6 +197,11 @@ export function CatalogoEditor({ producto: original, productos, codigos, version
         <label className={etiqueta}>Autorización de precio<select aria-label="Autorización de precio" className={campo} value={producto.precioEstado} onChange={e => editar("precioEstado", e.target.value as Producto["precioEstado"])}>
           {Object.entries(nombresPrecio).map(([v, n]) => <option value={v} key={v}>{n}</option>)}</select></label>
         <p className="text-sm text-muted-foreground">Vacío significa pendiente. Cero en mensualidad indica que el concepto no tiene cargo recurrente.</p>
+        <label className={etiqueta}>Política de revisión<select className={campo} value={politicaRevision}
+          onChange={e => cambiar(setPoliticaRevision, e.target.value as typeof politicaRevision)}>
+          <option value="">Política predeterminada del concepto</option>
+          {Object.entries(nombresRevision).map(([id, nombre]) => <option value={id} key={id}>{nombre}</option>)}
+        </select></label>
         <label className={`${etiqueta} sm:col-span-2`}>Condiciones comerciales<textarea aria-label="Condiciones comerciales" className={campo} rows={4} value={producto.condiciones} onChange={e => editar("condiciones", e.target.value)} /></label>
       </div>}
       {seccion === 2 && <div className="space-y-5">

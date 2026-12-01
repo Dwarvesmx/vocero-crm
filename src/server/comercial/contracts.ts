@@ -8,10 +8,14 @@ export type MetodoCobro = z.infer<typeof metodoCobro>;
 const referenciaBancaria = z.string().trim().regex(/^[A-Za-z0-9-]{6,40}$/).transform(value => value.toUpperCase());
 export const familias = ["presencia_digital", "comercio", "crm_ia", "automatizacion", "identidad",
   "contenido", "software", "integraciones", "consultoria"] as const;
+export const politicasRevision = ["obligatoria", "alta_estandar_confirmada"] as const;
+export const modalidadesComerciales = ["alta_estandar", "renovacion", "dominio_propio", "dominio_especial", "especial"] as const;
+const paquetesConModalidades = new Set(["web", "tarjeta", "menu", "catalogo", "citas"]);
 const fichaSchema = z.object({
   familia: z.enum(familias),
   version: z.number().int().positive().optional(),
   incluyeIds: z.array(id).max(40),
+  politicaRevision: z.enum(politicasRevision).optional(),
   independiente: z.object({ unico: dinero, mensual: dinero }).strict().optional(),
   promocion: z.object({ nombre: texto, descuento: dinero.positive(), desde: z.string().datetime(),
     hasta: z.string().datetime(), condiciones: texto }).strict().optional(),
@@ -26,6 +30,10 @@ export const productoSchema = z.object({
   ficha: fichaSchema.optional(),
 }).strict();
 export type Producto = z.infer<typeof productoSchema>;
+export function politicaRevisionDe(producto: Producto) {
+  return producto.ficha?.politicaRevision ??
+    (producto.ficha && paquetesConModalidades.has(producto.id) ? "alta_estandar_confirmada" : undefined);
+}
 export const pendienteSchema = z.object({descripcion:texto,solicitud:texto,
   estado:z.enum(['pendiente','cotizado','incluido','rechazado']).default('pendiente'),
   unico:dinero.nullable().default(null),mensual:dinero.nullable().default(null),condiciones:texto.optional(),
@@ -36,7 +44,8 @@ export const pendienteSchema = z.object({descripcion:texto,solicitud:texto,
 });
 export const propuestaSchema = z.object({
   conceptos: z.array(z.object({ productoId: id, cantidad: z.number().int().min(1).max(1000),
-    baseId: id.optional(), cobertura: z.enum(["adicional", "superior", "renovacion"]).optional(), inicioMes: z.number().int().min(1).max(1200).optional() }).strict()).max(40),
+    baseId: id.optional(), cobertura: z.enum(["adicional", "superior", "renovacion"]).optional(), inicioMes: z.number().int().min(1).max(1200).optional(),
+    modalidad: z.enum(modalidadesComerciales).optional() }).strict()).max(40),
   condiciones: texto.optional(), especial: texto.optional(),
   pendientes:z.array(pendienteSchema).max(40).optional(),
   promocion:z.object({nombre:texto,descuento:dinero,condiciones:texto.optional()}).strict().optional(),
@@ -86,7 +95,7 @@ export function enlaceSeguro(value: string) {
   }
   return url.href;
 }
-export function calcular(propuesta: Propuesta, catalogo: Producto[], ahora = new Date()) {
+export function calcular(propuesta: Propuesta, catalogo: Producto[], ahora = new Date(), confirmaAdmin = false) {
   const conceptos = propuesta.conceptos.map(linea => {
     let p = catalogo.find(p => p.id === linea.productoId && p.activo);
     if (!p) throw new ComercialError("producto_no_disponible", 422);
@@ -113,6 +122,18 @@ export function calcular(propuesta: Propuesta, catalogo: Producto[], ahora = new
     return { ...linea, producto: descuento && p.unico !== null ? { ...p, unico: p.unico - descuento } : p,
       ...(descuento && promo ? { promocionCatalogo: { ...promo, descuento } } : {}) };
   });
+  const altaEstandar = (linea: typeof conceptos[number]) => linea.modalidad === "alta_estandar" &&
+    linea.cantidad === 1 && !linea.cobertura && !linea.inicioMes;
+  const modalidadSinImporte = conceptos.some(linea =>
+    (linea.modalidad !== undefined && linea.modalidad !== "alta_estandar") ||
+    (politicaRevisionDe(linea.producto) === "alta_estandar_confirmada" && !altaEstandar(linea)));
+  const revisionPorPolitica = conceptos.some(linea => {
+    const politica = politicaRevisionDe(linea.producto);
+    const base = conceptos.find(concepto => concepto.productoId === linea.baseId);
+    return politica === "obligatoria" ||
+      (politica === "alta_estandar_confirmada" && (!confirmaAdmin || !altaEstandar(linea) || !!propuesta.condiciones)) ||
+      (linea.producto.tipo === "extra" && !!base && !!politicaRevisionDe(base.producto));
+  });
   const sumar = (campo: "unico" | "mensual") => conceptos.some(c => c.producto[campo] === null) ? null :
     conceptos.reduce((s,c) => s + c.producto[campo]! * c.cantidad, 0);
   const pendientes=propuesta.pendientes??[];
@@ -124,8 +145,8 @@ export function calcular(propuesta: Propuesta, catalogo: Producto[], ahora = new
   const conocidoDespuesDescuento=subtotalUnico-descuento;
   if(propuesta.promocion && propuesta.importeUnico!==undefined && propuesta.importeUnico!==conocidoDespuesDescuento)
     throw new ComercialError('total_contradictorio',422);
-  const unico = incompleta ? null : propuesta.importeUnico ?? (sumar('unico')===null?null:conocidoDespuesDescuento);
-  const mensual = incompleta ? null : propuesta.importeMensual ?? (sumar('mensual')===null?null:subtotalMensual);
+  const unico = incompleta ? null : propuesta.importeUnico ?? (modalidadSinImporte || sumar('unico') === null ? null : conocidoDespuesDescuento);
+  const mensual = incompleta ? null : propuesta.importeMensual ?? (modalidadSinImporte || sumar('mensual') === null ? null : subtotalMensual);
   if ((unico !== null && !Number.isSafeInteger(unico)) || (mensual !== null && !Number.isSafeInteger(mensual))) throw new ComercialError("importe_fuera_de_rango",422);
   return { moneda: "MXN" as const, conceptos, unico, mensual,pendientes,subtotalUnico,subtotalMensual,
     promocion:propuesta.promocion??null,conocidoDespuesDescuento,
@@ -133,7 +154,7 @@ export function calcular(propuesta: Propuesta, catalogo: Producto[], ahora = new
     ajusteMensual:propuesta.importeMensual===undefined?0:propuesta.importeMensual-subtotalMensual,
     condiciones: propuesta.condiciones ?? "Aplican las condiciones de cada concepto del catálogo adjunto.",
     especial: propuesta.especial ?? null,
-    requiereAprobacion: !!propuesta.promocion || pendientes.length>0 || !!propuesta.especial || propuesta.importeUnico !== undefined || propuesta.importeMensual !== undefined ||
+    requiereAprobacion: revisionPorPolitica || modalidadSinImporte || !!propuesta.promocion || pendientes.length>0 || !!propuesta.especial || propuesta.importeUnico !== undefined || propuesta.importeMensual !== undefined ||
       unico === null || mensual === null || conceptos.some(c => !!c.cobertura || !!c.promocionCatalogo || c.producto.precioEstado !== "aprobado"),
   };
 }

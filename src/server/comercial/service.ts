@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { TransactionSql } from "postgres";
 import { getSql } from "@/lib/db";
-import { calcular, ComercialError, comandoSchema, enlaceSeguro, exigirAdmin, productoSchema, promocionVigente,
+import { calcular, ComercialError, comandoSchema, enlaceSeguro, exigirAdmin, politicaRevisionDe, productoSchema, promocionVigente,
   type Actor, type Comando, type Producto, type Snapshot } from "./contracts";
 import { preguntaDeAviso, respuestaAvisoEnContexto, autorizacionAvisoNatural, referenciaAvisoExplicita, objetoAvisoNatural, coincideObjetoAviso } from "./consentimiento";
 import semilla from "./catalogo-v3.json";
@@ -218,8 +218,9 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
       order by producto_id, revision desc` : undefined;
     const ahora = new Date();
     const consulta = productos.filter(p => p.activo).map(p => p.ficha
-      ? { ...p, ficha: { ...p.ficha, promocion: promocionVigente(p, ahora) } } : p);
+      ? { ...p, ficha: { ...p.ficha, politicaRevision: politicaRevisionDe(p), promocion: promocionVigente(p, ahora) } } : p);
     return { productos: actor.userId ? productos : consulta, fichas, cotizaciones,
+      ...(!actor.userId && { modalidadesComerciales: true }),
       ...(clipDisponible && { clipDisponible: true }), ...(general && { cobrosGenerales: true }),
       negociacionActiva, nuevoProyectoPendiente:Boolean(proyectoNuevo), pedidos: actor.userId ? pedidos : pedidos.map(p => ({ id:p.id,cotizacion_id:p.cotizacion_id,version:p.version,estado:p.estado,enlace:p.enlace,...(p.opcionesPago && { opcionesPago:p.opcionesPago }) })), eventos, versiones,
       ...(actor.userId && { verificacion }) };
@@ -389,7 +390,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       }
       if (cmd.action === "preparar" || cmd.action === "revisar") {
         if (q?.estado === "aceptada") throw new ComercialError("ya_aceptada");
-        const snapshot = calcular(cmd.propuesta, await catalogo(sql,actor.organizationId));
+        const snapshot = calcular(cmd.propuesta, await catalogo(sql,actor.organizationId), new Date(), Boolean(actor.userId));
         const version = q ? Number(q.version) + 1 : 1;
         quoteId = q ? String(q.id) : randomUUID();
         // Toda revisión requiere decisión nueva, incluso con precios del catálogo aprobados.

@@ -46,6 +46,54 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     await call(owner,{action:"catalogo",producto:{...producto,id:"extra",tipo:"extra",unico:29000,compatibles:["estandar"]}});
   });
   afterAll(async()=>{await sql?.end();});
+  it("MOTO-01 política de revisión conserva el menú estándar, exige resolver excepciones y protege inclusiones", async () => {
+    const historica = await preparar();
+    const menu = {...producto,id:"menu",nombre:"Menú sintético",unico:129000,
+      ficha:{familia:"presencia_digital" as const,incluyeIds:["extra-12"]}};
+    await call(owner,{action:"catalogo",producto:{...producto,id:"extra-12",tipo:"extra",unico:0,compatibles:["menu"]}});
+    await call(owner,{action:"catalogo",producto:{...producto,id:"extra-menu-prueba",tipo:"extra",unico:39000,compatibles:["menu"]}});
+    await call(owner,{action:"ficha_borrador",producto:{...menu,precioEstado:"orientativo"}});
+    await call(owner,{action:"ficha_borrador",producto:menu});
+    await call(owner,{action:"ficha_publicar",productoId:"menu",revision:2});
+    const respuesta = await botGet(new Request("http://localhost/api/bot/comercial?conversationId=conv",
+      {headers:{"x-api-key":process.env.BOT_API_KEY!}}));
+    expect(respuesta.status).toBe(200);
+    expect(await respuesta.json()).toMatchObject({modalidadesComerciales:true,productos:expect.arrayContaining([expect.objectContaining({
+      id:"menu",unico:129000,ficha:expect.objectContaining({version:2,politicaRevision:"alta_estandar_confirmada"})
+    })])});
+
+    const alta = {productoId:"menu",cantidad:1,modalidad:"alta_estandar"};
+    const crear = (actor: Actor, propuesta: Record<string,unknown>) => call(actor,{
+      action:"preparar",conversationId:"conv",propuesta,
+    }) as ReturnType<typeof preparar>;
+    expect(await crear(owner,{conceptos:[alta]})).toMatchObject({estado:"aprobada",snapshot:{unico:129000}});
+    expect(await crear(bot,{conceptos:[alta]})).toMatchObject({estado:"pendiente",snapshot:{unico:129000}});
+    const omitida = await crear(bot,{conceptos:[{productoId:"menu",cantidad:1}]});
+    expect(omitida).toMatchObject({estado:"pendiente",snapshot:{unico:null,mensual:null}});
+    await expect(call(owner,{action:"decidir",conversationId:"conv",cotizacionId:omitida.cotizacionId,
+      version:1,decision:"aprobar",motivo:"Validación de importe pendiente"})).rejects.toMatchObject({code:"importe_pendiente"});
+    expect(await crear(owner,{conceptos:[{...alta,modalidad:"renovacion"}],importeUnico:69000,importeMensual:0}))
+      .toMatchObject({estado:"pendiente",snapshot:{unico:69000,mensual:0}});
+    expect(await crear(owner,{conceptos:[{...alta,modalidad:"dominio_propio"}]}))
+      .toMatchObject({estado:"pendiente",snapshot:{unico:null}});
+    await call(owner,{action:"ficha_borrador",producto:{...menu,id:"web",unico:149900,
+      ficha:{...menu.ficha,politicaRevision:"obligatoria"}}});
+    await call(owner,{action:"ficha_publicar",productoId:"web",revision:1});
+    expect(await crear(owner,{conceptos:[{...alta,productoId:"web"}]}))
+      .toMatchObject({estado:"pendiente",snapshot:{unico:149900}});
+    expect(await crear(owner,{conceptos:[{...alta,productoId:"web",modalidad:"dominio_propio"}],importeUnico:134900,importeMensual:0}))
+      .toMatchObject({estado:"pendiente",snapshot:{unico:134900,mensual:0}});
+    expect(await crear(owner,{conceptos:[alta],especial:"Excepción de alcance"}))
+      .toMatchObject({estado:"pendiente"});
+    expect(await crear(owner,{conceptos:[alta],condiciones:"Condiciones fuera del paquete"}))
+      .toMatchObject({estado:"pendiente"});
+    expect(await crear(owner,{conceptos:[alta,{productoId:"extra-menu-prueba",cantidad:1,baseId:"menu"}]}))
+      .toMatchObject({estado:"pendiente",snapshot:{unico:168000}});
+    await expect(crear(owner,{conceptos:[alta,{productoId:"extra-12",cantidad:1,baseId:"menu"}]}))
+      .rejects.toMatchObject({code:"prestacion_ya_incluida"});
+    const vigente = await comercialLeer(owner,"conv",historica.cotizacionId);
+    expect(vigente.cotizaciones[0]).toMatchObject({estado:historica.estado,version:1,snapshot:{unico:historica.snapshot.unico}});
+  });
   it("MOTO-01 consulta solo versiones históricas aprobadas del contacto y conversación", async () => {
     const q = await preparar({conceptos:[{productoId:"estandar",cantidad:1}],especial:"Integración de almacén"});
     const ref={conversationId:"conv",cotizacionId:q.cotizacionId};

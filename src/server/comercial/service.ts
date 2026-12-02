@@ -478,7 +478,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
           where e.organization_id=${actor.organizationId} and q.conversation_id=${cmd.conversationId} and e.action='preparar'
           and e.data->>'mensajeOrigenId'=${cmd.mensajeOrigenId} order by e.created_at desc limit 1`;
         if(anterior){if(cmd.cotizacionId && cmd.cotizacionId!==anterior.id)throw new ComercialError('mensaje_origen_reutilizado',422);return {...await estadoCotizacion(sql,actor.organizationId,anterior),resultadoNegocio:'sin_cambios'};}
-        if(/\bno\s+(?:quiero|deseo|necesito|solicito|prepares?|generes?|registres?)\b[^.!?\n]{0,50}\b(?:cotiz\w*|propuesta|presupuesto)\b/iu.test(String(origen.text).normalize('NFD').replace(/[\u0300-\u036f]/g,'')))
+        if(/\bno\s+(?:quiero|deseo|necesito|solicito|prepares?|generes?|registres?)\b[^.!?\n]{0,50}\b(?:cotiz\w*|propuesta|presupuesto)\b|\bsin\s+cotizar(?:\s+(?:todavia|por ahora|de momento))?\s*(?=[,.!?]|$)/iu.test(String(origen.text).normalize('NFD').replace(/[\u0300-\u036f]/g,'')))
           throw new ComercialError('cotizacion_no_solicitada',422);
         const todas=await sql`select q.*,v.snapshot,v.created_at as version_created_at,proyecto.nombre as proyecto
           from comercial_cotizacion q join comercial_version v

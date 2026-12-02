@@ -170,6 +170,13 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     const linea = {productoId:"estandar",cantidad:1};
     const anterior = await call(actor,{action:"preparar",conversationId:id,mensajeOrigenId:await entrada("Quiero cotizar el portal de biblioteca"),proyecto:"Biblioteca",propuesta:{conceptos:[linea]}});
     expect(anterior).toMatchObject({resultadoNegocio:"cotizacion_creada",version:1});
+    const soloConsulta = await entrada("Confirma con tu equipo si pueden evaluar la integración de inventario del taller. Solo necesito esa consulta, sin cotizar todavía.");
+    await expect(call(actor,{action:"preparar",conversationId:id,mensajeOrigenId:soloConsulta,nuevaNegociacion:true,
+      proyecto:"Inventario",propuesta:{conceptos:[],pendientes:[{descripcion:"Evaluar inventario",solicitud:"Integración"}]}}))
+      .rejects.toMatchObject({code:"cotizacion_no_solicitada"});
+    const lecturaSinCotizar = await comercialLeer(actor,id);
+    expect(lecturaSinCotizar.cotizaciones).toHaveLength(1);
+    expect(lecturaSinCotizar.cotizaciones[0]?.id).toBe(anterior.cotizacionId);
     const solicitud = await entrada("Quiero cotizar publicidad para un negocio de perfumes");
     const propuesta = {conceptos:[],pendientes:[{descripcion:"Publicidad",solicitud:"Perfumes"}]};
     await expect(call(actor,{action:"preparar",conversationId:id,mensajeOrigenId:solicitud,propuesta})).rejects.toMatchObject({code:"seleccionar_negociacion"});

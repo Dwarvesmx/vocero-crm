@@ -55,6 +55,8 @@ try{
    NEA_COMERCIAL_PATH:resolve(process.env.NEA_COMERCIAL_PATH??"../nea-moto01-operativo"),
    CIRCUITO_PYTHON:resolve(process.env.CIRCUITO_PYTHON??"../nea-test-venv/Scripts/python.exe"),
    ...(process.env.NEA_MODELO_ENV && {NEA_MODELO_ENV:process.env.NEA_MODELO_ENV})});
+ } else if(process.argv.includes("--luk-as02-distribuido")){
+  ejecutar(resolve("../nea-test-venv/Scripts/python.exe"),["-m","pytest","-q","../nea-moto01-operativo/tests/test_pg_store.py","-k","dispatch_commit_duplicate_recovery_and_concurrent_owner or dispatch_queued_survives_new_store_instance"],{...local,TEST_DATABASE_URL:dsn,PYTHONPATH:resolve("../nea-moto01-operativo")});
  } else if(process.argv.includes("--luk-as02-limites")){
   ejecutar(resolve("../nea-test-venv/Scripts/python.exe"),["-m","pytest","-q","../nea-moto01-operativo/tests/test_consumo_luk_as02.py"],{...local,PYTHONPATH:resolve("../nea-moto01-operativo")});
  } else if(process.argv.includes("--luk-as02-cierre")){

@@ -136,6 +136,18 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
       await call(owner,{action:"decidir",conversationId:hilo,cotizacionId:cotizada.cotizacionId,version:1,
         decision:"aprobar",motivo:"Confirmación del alcance sintético"});
       expect((await comercialLeer(owner,hilo)).consultas).toEqual([expect.objectContaining({precioAutorizado:true})]);
+      const inventario={action:"consulta_interna",conversationId:hilo,proyecto:"Taller central",tipo:"alcance"};
+      const inicial=await call(actor,{...inventario,mensajeOrigenId:await entrada("Quiero integrar el inventario de refacciones"),consulta:"Evaluar integración de inventario de refacciones. Hoy anota citas manualmente y recibe solicitudes por WhatsApp, falta evaluar compatibilidad y una propuesta independiente."});
+      const reformulada=await call(actor,{...inventario,mensajeOrigenId:await entrada("Confirma la integración del inventario. Usamos Microsip."),consulta:"Confirmar la integración del inventario de refacciones con Microsip: identificar requisitos técnicos y modalidades disponibles, sin iniciar cotización."});
+      expect(reformulada).toMatchObject({consultaId:inicial.consultaId,resultadoNegocio:"sin_cambios"});
+      const ampliaciones=await sql`select id from comercial_evento where organization_id=${org} and action='consulta_contexto' and data->>'consultaId'=${inicial.consultaId}`;
+      expect(ampliaciones).toHaveLength(1);
+      const distinta=await call(actor,{...inventario,mensajeOrigenId:await entrada("¿Pueden abrir una tienda de bicicletas?"),consulta:"Evaluar tienda de bicicletas."});
+      expect(distinta.consultaId).not.toBe(inicial.consultaId);
+      const avisoInventario={action:"consulta_seguimiento",conversationId:hilo,consultaId:inicial.consultaId,
+        mensajeOrigenId:await entrada("Sí, avísame por este WhatsApp cuando tengan respuesta sobre la integración de inventario.")};
+      await expect(call(actor,{...avisoInventario,consultaId:distinta.consultaId})).rejects.toMatchObject({code:"seguimiento_no_acreditado"});
+      expect(await call(actor,avisoInventario)).toMatchObject({consultaId:inicial.consultaId,resultadoNegocio:"seguimiento_registrado"});
     } finally { cerrar(); }
   });
 

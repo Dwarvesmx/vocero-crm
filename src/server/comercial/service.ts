@@ -26,6 +26,19 @@ function identidad(actor: Actor) { return actor.userId ? `admin:${actor.userId}`
 function palabrasProyecto(texto: string): string[] {
   return texto.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").match(/[a-z0-9]+/gu) ?? [];
 }
+function objetoConsulta(texto: string) {
+  const genericas = new Set("cliente pregunta pide confirmar equipo evaluar evaluacion saber puede pueden posibilidad alcance condiciones consulta cotizacion taller sistema existente informacion solo por ahora revisar viabilidad servicio solicita sobre".split(" "));
+  return new Set(palabrasProyecto(texto).filter(p=>p.length>=5 && !genericas.has(p)).map(p=>p.startsWith("integra")?"integracion":p));
+}
+
+function objetoEquivalente(a:string,b:string,entrada:string) {
+  const izquierda=objetoConsulta(a), derecha=objetoConsulta(b), evidencia=objetoConsulta(entrada);
+  const objetoComun=[...izquierda].filter(p=>derecha.has(p));
+  const compartidas=objetoComun.filter(p=>evidencia.has(p));
+  const accion = new Set(["integracion","migracion","automatizacion","publicidad","instalacion","personalizacion"]);
+  return (objetoComun.length>=3 && compartidas.length>=2 && compartidas.some(p=>accion.has(p)))
+    || (compartidas.length>=2 && compartidas.length>=Math.min(izquierda.size,derecha.size)*0.6);
+}
 async function contexto(sql: TransactionSql, actor: Actor, conversationId: string) {
   if (!actor.userId && (actor.role !== "bot" || actor.conversationId !== conversationId)) throw new ComercialError("sin_permiso",403);
   const [c] = await sql`select c.id,c.contact_id,c.channel,p.name as contacto_nombre from conversation c join contact p on p.id=c.contact_id and p.organization_id=c.organization_id
@@ -399,7 +412,8 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
         const palabrasTema=(valor:string)=>[...new Set(normalizar(valor).match(/\p{L}{4,}/gu)??[])].filter(p=>!["para","sobre","este","esta","consulta","proyecto","cuando","respuesta","whatsapp","tengan","exista"].includes(p));
         const titulo=palabrasTema(String(s.proyecto));
         const tema=new Set([...titulo,...palabrasTema(String(s.pregunta))]);
-        return titulo.some(p=>palabras.has(p)) && [...tema].filter(p=>palabras.has(p)).length>=Math.min(2,titulo.length);
+        const porTitulo=titulo.some(p=>palabras.has(p)) && [...tema].filter(p=>palabras.has(p)).length>=Math.min(2,titulo.length);
+        return porTitulo || objetoEquivalente(String(s.pregunta),asunto,asunto);
       });
       const evidencia=coincidencias[0];
       if(!/\bavisame\b[^.!?]{0,80}\bwhatsapp\b[^.!?]{0,120}\b(?:sobre|acerca de)\b/u.test(texto)
@@ -412,24 +426,39 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       result=await estadoConsulta(sql,actor,cmd);
     } else if (cmd.action === "consulta_interna") {
       const c=await contexto(sql,actor,cmd.conversationId);
-      const [origen]=await sql`select id from message where organization_id=${actor.organizationId}
+      const [origen]=await sql`select id,text from message where organization_id=${actor.organizationId}
         and conversation_id=${cmd.conversationId} and id=${cmd.mensajeOrigenId}
         and direction='in' and scope_kind='commercial' and created_at<=clock_timestamp()`;
       if(!origen) throw new ComercialError('mensaje_origen_invalido',422);
-      const [anterior]=await sql`select e.id,e.data,coalesce(ultima.estado,'pendiente') as estado
+      const candidatas=await sql`select e.id,e.data,coalesce(ultima.estado,'pendiente') as estado
         from comercial_evento e left join lateral (
           select coalesce(r.data->>'estado','resuelta') as estado from comercial_evento r
           where r.organization_id=e.organization_id and r.action='consulta_resolver' and r.data->>'consultaId'=e.id
           order by r.created_at desc,r.id desc limit 1
         ) ultima on true
         where e.organization_id=${actor.organizationId} and e.action='consulta_interna'
+          and e.data->>'contactoId'=${String(c.contact_id)}
           and e.data->>'conversationId'=${cmd.conversationId} and (e.data->>'mensajeOrigenId'=${cmd.mensajeOrigenId}
           or (coalesce(ultima.estado,'pendiente')<>'resuelta' and e.data->>'proyecto'=${cmd.proyecto}
-            and e.data->>'tipo'=${cmd.tipo} and e.data->>'consulta'=${cmd.consulta}))
-        order by (e.data->>'mensajeOrigenId'=${cmd.mensajeOrigenId}) desc,e.created_at desc,e.id desc limit 1`;
+            and e.data->>'tipo'=${cmd.tipo}))`;
+      const mismoOrigen=candidatas.find(x=>x.data.mensajeOrigenId===cmd.mensajeOrigenId);
+      const equivalentes=candidatas.filter(x=>x.data.consulta===cmd.consulta ||
+        objetoEquivalente(String(x.data.consulta),cmd.consulta,String(origen.text)));
+      if(!mismoOrigen && equivalentes.length>1) throw new ComercialError("seleccionar_consulta",422);
+      const anterior=mismoOrigen??equivalentes[0];
       if(anterior) {
-        if(anterior.data.proyecto!==cmd.proyecto || anterior.data.tipo!==cmd.tipo || anterior.data.consulta!==cmd.consulta)
+        if(mismoOrigen && (anterior.data.proyecto!==cmd.proyecto || anterior.data.tipo!==cmd.tipo || anterior.data.consulta!==cmd.consulta))
           throw new ComercialError('mensaje_origen_reutilizado',422);
+        const objetoOriginal=objetoConsulta(String(anterior.data.consulta));
+        const aportes=[...objetoConsulta(String(origen.text))].filter(p=>!objetoOriginal.has(p));
+        if(!mismoOrigen && anterior.data.consulta!==cmd.consulta && aportes.length &&
+          aportes.some(p=>objetoConsulta(cmd.consulta).has(p))) {
+          const evidencia={conversationId:cmd.conversationId,consultaId:anterior.id,mensajeOrigenId:cmd.mensajeOrigenId};
+          await sql`insert into comercial_evento(id,organization_id,actor,action,data)
+            select ${randomUUID()},${actor.organizationId},${who},'consulta_contexto',${JSON.stringify(evidencia)}::text::jsonb
+            where not exists(select 1 from comercial_evento where organization_id=${actor.organizationId} and action='consulta_contexto'
+            and data->>'consultaId'=${anterior.id} and data->>'mensajeOrigenId'=${cmd.mensajeOrigenId})`;
+        }
         const existente={consultaId:anterior.id,proyecto:cmd.proyecto,estado:anterior.estado,resultadoNegocio:'sin_cambios'};
         await sql`insert into comercial_reintento(organization_id,actor,key,hash,result)
           values(${actor.organizationId},${who},${cmd.requestKey},${hash},${JSON.stringify(existente)}::text::jsonb)`;

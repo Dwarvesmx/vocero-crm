@@ -148,6 +148,10 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
         mensajeOrigenId:await entrada("Sí, avísame por este WhatsApp cuando tengan respuesta sobre la integración de inventario.")};
       await expect(call(actor,{...avisoInventario,consultaId:distinta.consultaId})).rejects.toMatchObject({code:"seguimiento_no_acreditado"});
       expect(await call(actor,avisoInventario)).toMatchObject({consultaId:inicial.consultaId,resultadoNegocio:"seguimiento_registrado"});
+      expect((await comercialLeer(actor,hilo)).consultas).toEqual(expect.arrayContaining([
+        expect.objectContaining({id:inicial.consultaId,objeto:expect.arrayContaining(["integracion","inventario"]),seguimientoSolicitado:true}),
+        expect.objectContaining({id:distinta.consultaId,seguimientoSolicitado:false}),
+      ]));
     } finally { cerrar(); }
   });
 

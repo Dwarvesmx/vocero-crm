@@ -260,8 +260,9 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
         proyecto:q.proyecto as string|null,folio:q.folio as string,version:q.version as number,estado:q.estado as string,
         avisoAutorizado:Boolean(q.consentimiento?.registrado)}))}}),
       ...(actor.userId && canConfigure(actor.role) && {consultas}),
-      ...(!actor.userId && {consultas:consultas.map(({id,proyecto,tipo,estado,respuesta,seguimientoSolicitado})=>({
-        id,proyecto,tipo,estado,seguimientoSolicitado,...(estado!=='en_revision' && respuesta && {respuesta})
+      ...(!actor.userId && {consultas:consultas.map(({id,proyecto,tipo,estado,consulta,respuesta,seguimientoSolicitado})=>({
+        id,proyecto,tipo,estado,seguimientoSolicitado,objeto:[...objetoConsulta(String(consulta??""))].slice(0,60),
+        ...(estado!=='en_revision' && respuesta && {respuesta})
       }))}),
       ...(!actor.userId && { modalidadesComerciales: true, seguimientoConsultas: true }),
       ...(clipDisponible && { clipDisponible: true }), ...(general && { cobrosGenerales: true }),

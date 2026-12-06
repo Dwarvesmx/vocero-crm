@@ -421,6 +421,11 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
         || /\b(?:no|nunca|cotizacion|pago)\b/u.test(texto) || coincidencias.length!==1 || evidencia?.id!==cmd.consultaId)
         throw new ComercialError("seguimiento_no_acreditado",422);
       if(evidencia.registrado) return {consultaId:cmd.consultaId,resultadoNegocio:"seguimiento_registrado"};
+      await sql`update comercial_evento set data=data||'{"estadoAviso":"pendiente","motivoAviso":null}'::jsonb
+        where organization_id=${actor.organizationId} and action='consulta_resolver'
+        and data->>'consultaId'=${cmd.consultaId} and data->>'conversationId'=${cmd.conversationId}
+        and data->>'estadoAviso'='bloqueado' and data->>'jobId' is null
+        and data->>'motivoAviso' in ('consentimiento_no_acreditado','ventana_cerrada_sin_plantilla')`;
       result={consultaId:cmd.consultaId,resultadoNegocio:"seguimiento_registrado"};
     } else if (cmd.action === "consulta_resolver") {
       exigirAdmin(actor);
@@ -833,7 +838,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
     const eventoId = cmd.action === "consulta_interna" ? String(result.consultaId) : randomUUID();
     if (diagnosticoAviso) Object.assign(result, { diagnosticoInc01:true, eventoId });
     await sql`insert into comercial_evento(id,organization_id,cotizacion_id,actor,action,data)
-      values(${eventoId},${actor.organizationId},${quoteId},${who},${diagnosticoAviso?'diagnostico_consentimiento_inc01':cmd.action},${JSON.stringify(cmd.action==='preparar'?{...cmd,versionCreada:result.version}:cmd.action==='consulta_interna'?{...cmd,contactoId:result.contactoId,estado:result.estado}:cmd.action==='memoria'?result.memoriaEvento:diagnosticoAviso?{...cmd,diagnosticoInc01:diagnosticoAviso}:cmd)}::text::jsonb)`;
+      values(${eventoId},${actor.organizationId},${quoteId},${who},${diagnosticoAviso?'diagnostico_consentimiento_inc01':cmd.action},${JSON.stringify(cmd.action==='preparar'?{...cmd,versionCreada:result.version}:cmd.action==='consulta_interna'?{...cmd,contactoId:result.contactoId,estado:result.estado}:cmd.action==='consulta_resolver' && result.estado==='resuelta'?{...cmd,estado:"resuelta",estadoAviso:"pendiente"}:cmd.action==='memoria'?result.memoriaEvento:diagnosticoAviso?{...cmd,diagnosticoInc01:diagnosticoAviso}:cmd)}::text::jsonb)`;
     if(cmd.action==='consulta_interna') delete result.contactoId;
     if(cmd.action==='memoria') delete result.memoriaEvento;
     await sql`insert into comercial_reintento(organization_id,actor,key,hash,result) values(${actor.organizationId},${who},${cmd.requestKey},${hash},${JSON.stringify(result)}::text::jsonb)`;

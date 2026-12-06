@@ -1,4 +1,6 @@
 import type { TransactionSql } from "postgres";
+import { randomUUID } from "node:crypto";
+import { getSql } from "@/lib/db";
 import { ComercialError, type Actor, type Comando } from "./contracts";
 
 type Resolver = Extract<Comando,{action:"consulta_resolver"}>;
@@ -10,6 +12,9 @@ export async function leerConsultas(sql:TransactionSql,org:string,hilo?:string) 
     transicion.respuesta,coalesce(transicion.revision,0)::int as revision,
     case when salida.id is not null then 'comunicada' else coalesce(transicion.estado,'pendiente') end as estado,
     salida.id as "mensajeSalidaId",presupuesto.valor as presupuesto,
+    case when aviso.status='incierto' then 'incierto'
+      else coalesce(avisoMensaje.status,aviso.status,transicion.aviso) end as "estadoAviso",
+    coalesce(avisoMensaje.error,transicion.motivo) as "motivoAviso",
     exists(select 1 from comercial_evento s where s.organization_id=e.organization_id
       and s.action='consulta_seguimiento' and s.data->>'conversationId'=c.id
       and s.data->>'consultaId'=e.id) as "seguimientoSolicitado",
@@ -24,13 +29,16 @@ export async function leerConsultas(sql:TransactionSql,org:string,hilo?:string) 
   join contact p on p.organization_id=c.organization_id and p.id=c.contact_id and p.id=e.data->>'contactoId'
   left join lateral (
     select coalesce(data->>'estado','resuelta') as estado,data->>'respuesta' as respuesta,
-      u.name as responsable,r.created_at,
+      u.name as responsable,r.created_at,data->>'estadoAviso' as aviso,data->>'motivoAviso' as motivo,
+      data->>'jobId' as job,
       count(*) over() as revision
     from comercial_evento r left join "user" u on 'admin:'||u.id=r.actor
     where r.organization_id=e.organization_id and r.action='consulta_resolver'
       and r.data->>'consultaId'=e.id and r.data->>'conversationId'=c.id
     order by r.created_at desc,r.id desc limit 1
   ) transicion on true
+  left join zernio_whatsapp_outbox aviso on aviso.organization_id=e.organization_id and aviso.id=transicion.job
+  left join message avisoMensaje on avisoMensaje.organization_id=e.organization_id and avisoMensaje.id=aviso.message_id
   left join lateral (
     select m.id from message m where m.organization_id=e.organization_id and m.conversation_id=c.id
       and m.direction='out' and m.scope_kind='commercial' and m.ai_generated
@@ -70,4 +78,83 @@ export async function estadoConsulta(sql:TransactionSql,actor:Actor,cmd:Resolver
   if(estado!=="en_revision" && !cmd.respuesta) throw new ComercialError("falta_respuesta_interna",422);
   return {consultaId:cmd.consultaId,estado,revision:revision+1,
     resultadoNegocio:estado==="resuelta"?"consulta_resuelta":"consulta_actualizada"};
+}
+async function rutaResolucion(sql:TransactionSql,org:string,evento:string) {
+  const [ruta]=await sql`select c.id as hilo,c.channel_thread_ref as thread,z.account_ref as cuenta,
+    q.data->>'proyecto' as proyecto,r.data->>'respuesta' as respuesta,r.data->>'jobId' as job,
+    case
+      when c.id is null or c.channel<>'whatsapp' or c.is_test or not coalesce(z.enabled,false)
+        or nullif(c.channel_thread_ref,'') is null then 'canal_no_disponible'
+      when not c.ai_enabled or c.handoff_at is not null or c.handoff_pending_message_id is not null then 'atencion_humana'
+      when exists(select 1 from demo_session d where d.organization_id=c.organization_id
+        and d.conversation_id=c.id and d.kind='external' and d.state='active')
+        or exists(select 1 from demo_whatsapp_link l
+          join demo_session d on d.organization_id=l.organization_id and d.id=l.external_session_id
+          join demo_identity_route dr on dr.organization_id=l.organization_id and dr.channel='whatsapp' and dr.identity_lookup=l.phone_lookup
+          where d.organization_id=c.organization_id and d.conversation_id=c.id and dr.mode<>'commercial') then 'ambito_no_comercial'
+      when not exists(select 1 from comercial_evento s
+        join message m on m.organization_id=s.organization_id and m.id=s.data->>'mensajeOrigenId'
+          and m.conversation_id=c.id and m.direction='in' and m.scope_kind='commercial'
+        where s.organization_id=r.organization_id and s.action='consulta_seguimiento'
+          and s.data->>'consultaId'=q.id and s.data->>'conversationId'=c.id
+          and not exists(select 1 from message posterior where posterior.organization_id=m.organization_id
+            and posterior.conversation_id=m.conversation_id and posterior.direction='in'
+            and posterior.scope_kind='commercial' and posterior.created_at>m.created_at
+            and posterior.text ~* '(no|nunca)[[:space:]]+(me[[:space:]]+)?(avis|notifi|envi|escrib|contact)'))
+        then 'consentimiento_no_acreditado'
+      when c.last_inbound_at is null or c.last_inbound_at<=clock_timestamp()-interval '24 hours'
+        or c.last_inbound_at>clock_timestamp() then 'ventana_cerrada_sin_plantilla'
+      when exists(select 1 from message m where m.organization_id=c.organization_id and m.conversation_id=c.id
+        and m.direction='out' and m.scope_kind='commercial' and m.ai_generated and m.status in ('sent','delivered','read')
+        and m.created_at>=r.created_at
+        and position(('Sobre «'||(q.data->>'proyecto')||'»: '||(r.data->>'respuesta')) in m.text)>0)
+        then 'resolucion_ya_comunicada'
+    end as motivo
+    from comercial_evento r
+    join comercial_evento q on q.organization_id=r.organization_id and q.id=r.data->>'consultaId'
+      and q.action='consulta_interna' and q.data->>'conversationId'=r.data->>'conversationId'
+    left join conversation c on c.organization_id=q.organization_id and c.id=q.data->>'conversationId'
+      and c.contact_id=q.data->>'contactoId'
+    left join zernio_whatsapp_credentials z on z.organization_id=c.organization_id
+    where r.organization_id=${org} and r.id=${evento} and r.action='consulta_resolver'
+      and r.data->>'estado'='resuelta' and r.data ? 'estadoAviso'`;
+  return ruta;
+}
+
+export async function prepararAvisosResolucion() {
+  if (process.env.COMERCIAL_V1_ENABLED !== "true" || process.env.ZERNIO_WHATSAPP_ENABLED !== "true") return;
+  await getSql().begin(async sql => {
+    const eventos=await sql`select r.id,r.organization_id from comercial_evento r where r.action='consulta_resolver'
+      and (r.data->>'estadoAviso'='pendiente' or (
+        r.data->>'estadoAviso'='bloqueado' and r.data->>'motivoAviso'='ventana_cerrada_sin_plantilla'
+        and r.data->>'jobId' is null and exists(select 1 from conversation c
+          where c.organization_id=r.organization_id and c.id=r.data->>'conversationId'
+          and c.last_inbound_at>clock_timestamp()-interval '24 hours' and c.last_inbound_at<=clock_timestamp())))
+      order by r.created_at limit 20 for update of r skip locked`;
+    for (const evento of eventos) {
+      const ruta=await rutaResolucion(sql,evento.organization_id,evento.id);
+      if (!ruta || ruta.motivo) {
+        await sql`update comercial_evento set data=data||${JSON.stringify({
+          estadoAviso:"bloqueado",motivoAviso:ruta?.motivo??"resolucion_no_vigente",
+        })}::jsonb where organization_id=${evento.organization_id} and id=${evento.id}`;
+        continue;
+      }
+      const mensaje=randomUUID(),job=randomUUID();
+      const texto=`Sobre «${ruta.proyecto}»: ${ruta.respuesta}\n\nEsta respuesta no confirma una cotización, contratación ni pago. Podemos revisar el siguiente paso por aquí.`;
+      await sql`insert into message(id,organization_id,conversation_id,direction,type,text,status,origin,scope_kind,ai_generated)
+        values(${mensaje},${evento.organization_id},${ruta.hilo},'out','text',${texto},'pending','operator','commercial',true)`;
+      await sql`insert into zernio_whatsapp_outbox(id,organization_id,conversation_id,message_id,account_ref,thread_ref,request_key,status)
+        values(${job},${evento.organization_id},${ruta.hilo},${mensaje},${ruta.cuenta},${ruta.thread},${"comercial-resolucion:"+evento.id},'pendiente')`;
+      await sql`update comercial_evento set data=data||${JSON.stringify({estadoAviso:"encolado",motivoAviso:null,jobId:job})}::jsonb
+        where organization_id=${evento.organization_id} and id=${evento.id}`;
+    }
+  });
+}
+export async function motivoBloqueoResolucion(job:{id:string;organizationId:string;conversationId:string;requestKey:string;accountRef:string;threadRef:string}) {
+  if (process.env.COMERCIAL_V1_ENABLED !== "true" || process.env.ZERNIO_WHATSAPP_ENABLED !== "true") return "emisor_desactivado";
+  return getSql().begin(async sql => {
+    const ruta=await rutaResolucion(sql,job.organizationId,job.requestKey.slice("comercial-resolucion:".length));
+    if (!ruta || ruta.job!==job.id || ruta.hilo!==job.conversationId) return "resolucion_no_vigente";
+    return ruta.motivo ?? (ruta.cuenta!==job.accountRef || ruta.thread!==job.threadRef ? "destinatario_no_vigente" : null);
+  });
 }

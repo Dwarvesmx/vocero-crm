@@ -11,6 +11,16 @@ export type ConsultaComercial = {
   id:string;conversationId:string;cliente:string|null;proyecto:string;tipo:string;consulta:string;
   presupuesto:string|null;estado:keyof typeof estados;revision:number;responsable:string|null;
   creadaEn:string;actualizadaEn:string|null;respuesta:string|null;mensajeSalidaId:string|null;precioAutorizado:boolean;
+  estadoAviso?:string|null;motivoAviso?:string|null;
+};
+
+const motivosAviso: Record<string,string> = {
+  consentimiento_no_acreditado:"Falta autorización del cliente para el aviso",
+  ventana_cerrada_sin_plantilla:"Ventana de WhatsApp cerrada y sin plantilla de resolución autorizada",
+  atencion_humana:"La conversación está en atención humana",
+  canal_no_disponible:"Canal de WhatsApp no disponible",
+  ambito_no_comercial:"Conversación fuera del ámbito comercial",
+  resolucion_ya_comunicada:"La resolución ya se comunicó en el hilo",
 };
 
 const fecha = (iso:string) => new Date(iso).toLocaleString("es-MX",{dateStyle:"medium",timeStyle:"short"});
@@ -34,6 +44,14 @@ function Consulta({consulta:c,busy,enviar}:{
     {c.precioAutorizado&&<p className="text-sm font-medium">Precio autorizado en la cotización vinculada</p>}
     {c.responsable&&<p className="text-sm text-muted-foreground">Responsable · {c.responsable}{c.actualizadaEn&&` · ${fecha(c.actualizadaEn)}`}</p>}
     {c.respuesta&&<p className="whitespace-pre-wrap border-t pt-2 text-sm">{c.respuesta}</p>}
+    {c.estadoAviso&&<p className="text-sm text-muted-foreground">
+      {c.estadoAviso==="delivered"||c.estadoAviso==="read" ? "Aviso entregado" :
+       c.estadoAviso==="sent" ? "Aviso enviado, entrega pendiente" :
+       c.estadoAviso==="incierto" ? "Envío incierto. Confirma en el canal antes de reenviar." :
+       c.motivoAviso ? (motivosAviso[c.motivoAviso]??"No se pudo confirmar el aviso") :
+       "Aviso pendiente de confirmación"}
+      {c.motivoAviso&&c.estado!=="comunicada"&&" · Revisa el hilo en la bandeja para continuar."}
+    </p>}
     {c.estado!=="resuelta"&&c.estado!=="comunicada"&&<div className="space-y-2">
       <label className="block text-sm font-medium" htmlFor={`consulta-${c.id}`}>Respuesta para el prospecto</label>
       <textarea id={`consulta-${c.id}`} className="w-full rounded-md border bg-background p-2 text-sm" rows={3}

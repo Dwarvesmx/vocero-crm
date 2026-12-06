@@ -1,6 +1,7 @@
 import { caducarDemosConversacionales } from "@/server/demo-center/infra/whatsapp-lifecycle";
 import { motivoBloqueoCobro } from "@/server/comercial/clip/cobro";
 import { prepararAvisosComerciales, motivoBloqueoAviso } from "@/server/comercial/avisos";
+import { prepararAvisosResolucion, motivoBloqueoResolucion } from "@/server/comercial/consultas";
 import { and, eq, lte, or, sql } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
@@ -140,10 +141,11 @@ async function aplazarAvisoPago(job: Job, motivo: string) {
 }
 export async function procesarEnvioZernioReservado(job: Job) {
   const db = getDb();
-  const aviso = job.requestKey.startsWith('comercial-aviso:');
+  const resolucion = job.requestKey.startsWith("comercial-resolucion:");
+  const aviso = resolucion || job.requestKey.startsWith('comercial-aviso:');
   try {
     const pago = job.requestKey.startsWith("comercial-pago:") ? await rutaAvisoPago(job) : null;
-    const bloqueo = aviso ? await motivoBloqueoAviso(job.id) :
+    const bloqueo = resolucion ? await motivoBloqueoResolucion(job) : aviso ? await motivoBloqueoAviso(job.id) :
       job.requestKey.startsWith("comercial-clip:") ? await motivoBloqueoCobro(job) :
       job.requestKey.startsWith("comercial-spei:") ? await motivoBloqueoCobro(job, true) :
       job.requestKey.startsWith("comercial-opciones:") ? await motivoBloqueoCobro(job, false, true) : pago?.bloqueo;
@@ -226,10 +228,12 @@ export async function barrerEnviosWhatsAppZernio() {
   if (process.env.ZERNIO_WHATSAPP_ENABLED !== "true") return;
   const db = getDb();
   await prepararAvisosComerciales();
+  await prepararAvisosResolucion();
   await prepararAvisosPago();
   const now = new Date();
   await db.execute(sql`update zernio_whatsapp_outbox set status='incierto',leased_until=null
-    where request_key like 'comercial-aviso:%' and status='procesando' and leased_until<=clock_timestamp()`);
+    where (request_key like 'comercial-aviso:%' or request_key like 'comercial-resolucion:%')
+      and status='procesando' and leased_until<=clock_timestamp()`);
   await recuperarSalidasInciertasZernio();
   await caducarDemosConversacionales().catch(() => {});
   if (process.env.ZERNIO_NEA_AUTO_ENABLED === "true" || process.env.DEMO_EXTERNAL_DELIVERY_ENABLED === "true") {

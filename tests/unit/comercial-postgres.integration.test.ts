@@ -14,6 +14,7 @@ import { comercialEjecutar, comercialLeer } from "@/server/comercial/service";
 import { comandoSchema, type Actor, type Comando, type Producto, type Snapshot } from "@/server/comercial/contracts";
 import { GET as botGet, POST as botPost } from "@/app/api/bot/comercial/route";
 import { prepararAvisosComerciales, motivoBloqueoAviso } from "@/server/comercial/avisos";
+import { prepararAvisosResolucion, motivoBloqueoResolucion } from "@/server/comercial/consultas";
 import { applyStatusUpdate } from "@/server/inbox/status";
 import { subscribe } from "@/server/events/bus";
 
@@ -120,6 +121,41 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
       const lista=(await comercialLeer({...actor},hilo)).consultas;
       expect(lista).toEqual([expect.objectContaining({proyecto:"Difusión",estado:"resuelta",respuesta:"Podemos evaluar el alcance de la campaña."})]);
       expect(lista?.[0]).not.toHaveProperty("responsable");
+      vi.stubEnv("ZERNIO_WHATSAPP_ENABLED","true");
+      try {
+        await sql`insert into zernio_whatsapp_credentials(id,organization_id,account_ref,token_cipher,token_iv,token_tag,secret_cipher,secret_iv,secret_tag,enabled)
+          values('cred-resolucion',${org},'cuenta-sintetica','x','x','x','x','x','x',true)`;
+        await sql`update conversation set channel='whatsapp',channel_thread_ref='consulta-sintetica',
+          last_inbound_at=clock_timestamp(),ai_enabled=true where organization_id=${org} and id=${hilo}`;
+        await prepararAvisosResolucion();
+        expect((await comercialLeer(owner,hilo)).consultas).toEqual([expect.objectContaining({
+          estado:"resuelta",motivoAviso:"consentimiento_no_acreditado",
+        })]);
+        await call(actor,{...seguimiento,mensajeOrigenId:await entrada("Sí, avísame por WhatsApp cuando tengan respuesta sobre difusión.")});
+        await Promise.all([prepararAvisosResolucion(),prepararAvisosResolucion()]);
+        const avisosResolucion=await sql`select id,request_key as "requestKey",account_ref as "accountRef",thread_ref as "threadRef"
+          from zernio_whatsapp_outbox where organization_id=${org} and conversation_id=${hilo}
+          and request_key like 'comercial-resolucion:%'`;
+        expect(avisosResolucion).toHaveLength(1);
+        const job={id:avisosResolucion[0].id,requestKey:avisosResolucion[0].requestKey,
+          accountRef:avisosResolucion[0].accountRef,threadRef:avisosResolucion[0].threadRef,
+          organizationId:org,conversationId:hilo};
+        expect(await motivoBloqueoResolucion(job)).toBeNull();
+        await sql`update conversation set last_inbound_at=clock_timestamp()-interval '25 hours'
+          where organization_id=${org} and id=${hilo}`;
+        expect(await motivoBloqueoResolucion(job)).toBe("ventana_cerrada_sin_plantilla");
+        await sql`update conversation set last_inbound_at=clock_timestamp() where organization_id=${org} and id=${hilo}`;
+        await barrerEnviosWhatsAppZernio();
+        await barrerEnviosWhatsAppZernio();
+        expect(vi.mocked(enviarTextoWhatsAppZernio).mock.calls.filter(([envio])=>envio.idempotencyKey===job.requestKey)).toHaveLength(1);
+        await applyStatusUpdate(org,{id:"wamid-aviso-sintetico",status:"delivered",timestamp:String(Math.floor(Date.now()/1000))});
+        expect((await comercialLeer(owner,hilo)).consultas).toEqual([expect.objectContaining({
+          estado:"comunicada",estadoAviso:"delivered",
+        })]);
+        await sql`delete from zernio_whatsapp_credentials where id='cred-resolucion'`;
+      } finally {
+        vi.unstubAllEnvs();
+      }
       await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind,ai_generated,status)
         values(${randomUUID()},${org},${hilo},'out','Sobre «Difusión»: Podemos evaluar el alcance de la campaña.','commercial',true,'sent')`;
       const despues=await comercialLeer(owner,hilo);

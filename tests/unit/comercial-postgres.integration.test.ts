@@ -122,6 +122,7 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
       expect(lista).toEqual([expect.objectContaining({proyecto:"Difusión",estado:"resuelta",respuesta:"Podemos evaluar el alcance de la campaña."})]);
       expect(lista?.[0]).not.toHaveProperty("responsable");
       vi.stubEnv("ZERNIO_WHATSAPP_ENABLED","true");
+      vi.stubEnv("ZERNIO_NEA_AUTO_ENABLED","true");
       try {
         await sql`insert into zernio_whatsapp_credentials(id,organization_id,account_ref,token_cipher,token_iv,token_tag,secret_cipher,secret_iv,secret_tag,enabled)
           values('cred-resolucion',${org},'cuenta-sintetica','x','x','x','x','x','x',true)`;
@@ -141,6 +142,9 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
           accountRef:avisosResolucion[0].accountRef,threadRef:avisosResolucion[0].threadRef,
           organizationId:org,conversationId:hilo};
         expect(await motivoBloqueoResolucion(job)).toBeNull();
+        vi.stubEnv("ZERNIO_NEA_AUTO_ENABLED","false");
+        expect(await motivoBloqueoResolucion(job)).toBe("emisor_desactivado");
+        vi.stubEnv("ZERNIO_NEA_AUTO_ENABLED","true");
         await sql`update conversation set last_inbound_at=clock_timestamp()-interval '25 hours'
           where organization_id=${org} and id=${hilo}`;
         expect(await motivoBloqueoResolucion(job)).toBe("ventana_cerrada_sin_plantilla");

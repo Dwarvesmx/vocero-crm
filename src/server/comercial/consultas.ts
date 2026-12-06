@@ -122,7 +122,8 @@ async function rutaResolucion(sql:TransactionSql,org:string,evento:string) {
 }
 
 export async function prepararAvisosResolucion() {
-  if (process.env.COMERCIAL_V1_ENABLED !== "true" || process.env.ZERNIO_WHATSAPP_ENABLED !== "true") return;
+  if (process.env.COMERCIAL_V1_ENABLED !== "true" || process.env.ZERNIO_WHATSAPP_ENABLED !== "true" ||
+      process.env.ZERNIO_NEA_AUTO_ENABLED !== "true") return;
   await getSql().begin(async sql => {
     const eventos=await sql`select r.id,r.organization_id from comercial_evento r where r.action='consulta_resolver'
       and (r.data->>'estadoAviso'='pendiente' or (
@@ -151,7 +152,8 @@ export async function prepararAvisosResolucion() {
   });
 }
 export async function motivoBloqueoResolucion(job:{id:string;organizationId:string;conversationId:string;requestKey:string;accountRef:string;threadRef:string}) {
-  if (process.env.COMERCIAL_V1_ENABLED !== "true" || process.env.ZERNIO_WHATSAPP_ENABLED !== "true") return "emisor_desactivado";
+  if (process.env.COMERCIAL_V1_ENABLED !== "true" || process.env.ZERNIO_WHATSAPP_ENABLED !== "true" ||
+      process.env.ZERNIO_NEA_AUTO_ENABLED !== "true") return "emisor_desactivado";
   return getSql().begin(async sql => {
     const ruta=await rutaResolucion(sql,job.organizationId,job.requestKey.slice("comercial-resolucion:".length));
     if (!ruta || ruta.job!==job.id || ruta.hilo!==job.conversationId) return "resolucion_no_vigente";

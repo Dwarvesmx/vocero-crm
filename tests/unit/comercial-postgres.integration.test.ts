@@ -138,8 +138,10 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
           from zernio_whatsapp_outbox where organization_id=${org} and conversation_id=${hilo}
           and request_key like 'comercial-resolucion:%'`;
         expect(avisosResolucion).toHaveLength(1);
-        const job={id:avisosResolucion[0].id,requestKey:avisosResolucion[0].requestKey,
-          accountRef:avisosResolucion[0].accountRef,threadRef:avisosResolucion[0].threadRef,
+        const [avisoResolucion]=avisosResolucion;
+        if (!avisoResolucion) throw new Error("El aviso de resolución no se encoló");
+        const job={id:avisoResolucion.id,requestKey:avisoResolucion.requestKey,
+          accountRef:avisoResolucion.accountRef,threadRef:avisoResolucion.threadRef,
           organizationId:org,conversationId:hilo};
         expect(await motivoBloqueoResolucion(job)).toBeNull();
         vi.stubEnv("ZERNIO_NEA_AUTO_ENABLED","false");

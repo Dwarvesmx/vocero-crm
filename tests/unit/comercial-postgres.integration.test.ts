@@ -219,6 +219,18 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     const lecturaSinCotizar = await comercialLeer(actor,id);
     expect(lecturaSinCotizar.cotizaciones).toHaveLength(1);
     expect(lecturaSinCotizar.cotizaciones[0]?.id).toBe(anterior.cotizacionId);
+    const evaluacion = await entrada("Necesito una evaluación de la automatización. Sin generar una cotización formal. Autorizo que comuniquen la resolución por WhatsApp.");
+    const automatizacion = {conversationId:id,mensajeOrigenId:evaluacion,proyecto:"Automatización"};
+    await expect(call(actor,{action:"preparar",...automatizacion,nuevaNegociacion:true,propuesta:{conceptos:[linea]}}))
+      .rejects.toMatchObject({code:"cotizacion_no_solicitada"});
+    const interna=await call(actor,{action:"consulta_interna",...automatizacion,tipo:"disponibilidad",consulta:"Evaluar disponibilidad de automatización"});
+    expect(interna).toMatchObject({resultadoNegocio:"consulta_registrada",seguimientoSolicitado:true});
+    const [permiso]=await sql`select count(*)::int as total from comercial_evento where organization_id=${org}
+      and action='consulta_seguimiento' and data->>'consultaId'=${interna.consultaId} and data->>'mensajeOrigenId'=${evaluacion}`;
+    expect(permiso?.total).toBe(1);
+    const soloPrecio=await entrada("Quiero saber si ofrecen automatización y cuánto cuesta.");
+    await expect(call(actor,{action:"preparar",...automatizacion,mensajeOrigenId:soloPrecio,nuevaNegociacion:true,
+      propuesta:{conceptos:[linea]}})).rejects.toMatchObject({code:"falta_solicitud_comercial"});
     const solicitud = await entrada("Quiero cotizar publicidad para un negocio de perfumes");
     const propuesta = {conceptos:[],pendientes:[{descripcion:"Publicidad",solicitud:"Perfumes"}]};
     await expect(call(actor,{action:"preparar",conversationId:id,mensajeOrigenId:solicitud,propuesta})).rejects.toMatchObject({code:"seleccionar_negociacion"});

@@ -472,6 +472,19 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       }
       result={consultaId:randomUUID(),proyecto:cmd.proyecto,estado:'pendiente',resultadoNegocio:'consulta_registrada',
         contactoId:String(c.contact_id)};
+      const entrada=String(origen.text).normalize("NFD").replace(/\p{M}/gu,"").toLowerCase();
+      const permiso=entrada.split(/[.!?;\n]+/u).some(frase =>
+        /\bwhatsapp\b/u.test(frase) &&
+        !/\b(?:no|nunca|sin)\b[^,]{0,32}\b(?:avis|notifi|comunic|respond|envi)\w*/u.test(frase) &&
+        /\b(?:autoriz\w*|avisame|notificame|comunicame|informame|mandame|enviame)\b/u.test(frase) &&
+        /\b(?:resolucion|respuesta|resultados?)\b/u.test(frase) &&
+        !/\b(?:cotizacion|pago|cobro|contratacion|propuesta)\b/u.test(frase));
+      if(permiso) {
+        const datos={conversationId:cmd.conversationId,consultaId:result.consultaId,mensajeOrigenId:cmd.mensajeOrigenId};
+        await sql`insert into comercial_evento(id,organization_id,actor,action,data)
+          values(${randomUUID()},${actor.organizationId},${who},'consulta_seguimiento',${JSON.stringify(datos)}::text::jsonb)`;
+        result.seguimientoSolicitado=true;
+      }
     } else {
       let q: Record<string, unknown> | undefined;
       if (cmd.action === 'preparar' && !actor.userId) {
@@ -483,7 +496,8 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
           where e.organization_id=${actor.organizationId} and q.conversation_id=${cmd.conversationId} and e.action='preparar'
           and e.data->>'mensajeOrigenId'=${cmd.mensajeOrigenId} order by e.created_at desc limit 1`;
         if(anterior){if(cmd.cotizacionId && cmd.cotizacionId!==anterior.id)throw new ComercialError('mensaje_origen_reutilizado',422);return {...await estadoCotizacion(sql,actor.organizationId,anterior),resultadoNegocio:'sin_cambios'};}
-        if(/\bno\s+(?:quiero|deseo|necesito|solicito|prepares?|generes?|registres?)\b[^.!?\n]{0,50}\b(?:cotiz\w*|propuesta|presupuesto)\b|\bsin\s+cotizar(?:\s+(?:todavia|por ahora|de momento))?\s*(?=[,.!?]|$)/iu.test(String(origen.text).normalize('NFD').replace(/[\u0300-\u036f]/g,'')))
+        const textoSolicitud=String(origen.text).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+        if(/\b(?:no|sin|evita)\s+(?:[\w]+\s+){0,8}(?:cotizar|cotice[sn]?|cotizacion(?:es)?|propuestas?)\b|\bno\s+(?:quiero|deseo|necesito|solicito|prepares?|generes?|registres?)\b[^.!?\n]{0,50}\bpresupuesto\b/u.test(textoSolicitud))
           throw new ComercialError('cotizacion_no_solicitada',422);
         const todas=await sql`select q.*,v.snapshot,v.created_at as version_created_at,proyecto.nombre as proyecto
           from comercial_cotizacion q join comercial_version v
@@ -529,7 +543,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
           if(/^(s[ií]|ok|vale|de acuerdo|s[ií][,\s]+av[ií]same)[.!\s]*$/iu.test(String(origen.text).trim()))throw new ComercialError('cambio_alcance_no_acreditado',422);
         } else if(todas.length && !cmd.nuevaNegociacion) {
           throw new ComercialError('seleccionar_negociacion',422);
-        } else if(!/cotiz|contrat|presupuesto|quiero|necesito|solicito/iu.test(String(origen.text))) {
+        } else if(!/\bcotiz(?:ame|alo|arla)\b|\b(?:quiero|necesito|solicito|deseo|prepara|genera|envia|manda|haz|dame|podrias|puedes)\w*\b[^.!?\n]{0,60}\b(?:cotizar|cotizacion|contratar|propuesta)\b/u.test(textoSolicitud)) {
           const [previo] = await sql`select direction,text,status,ai_generated from message
             where organization_id=${actor.organizationId} and conversation_id=${cmd.conversationId}
             and scope_kind='commercial' and created_at < ${origen.created_at}

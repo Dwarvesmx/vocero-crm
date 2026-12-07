@@ -52,7 +52,8 @@ export async function guardarMemoria(sql:TransactionSql,actor:Actor,cmd:Memoria,
 export async function leerEcp(sql:TransactionSql,org:string,contacto:string,hilo:string,nombre:string|null) {
   const datos = await datosVigentes(sql,org,contacto,hilo);
   const memoria:DatoGuardado[]=[];
-  const limite = Math.max(1, Math.min(12288, Number(process.env.VOCERO_ECP_MAX_BYTES) || 8192));
+  const configurado = Number(process.env.VOCERO_ECP_MAX_BYTES);
+  const limite = Number.isSafeInteger(configurado) && configurado > 0 ? configurado : 8192;
   // Preferir hechos y señales recientes, manteniendo las hipótesis etiquetadas.
   for(const {dato} of [...datos.filter(x=>x.dato.clase==="hecho_cliente"),...datos.filter(x=>x.dato.clase!=="hecho_cliente")]) {
     if(Buffer.byteLength(JSON.stringify([...memoria,dato]),"utf8")>limite) continue;

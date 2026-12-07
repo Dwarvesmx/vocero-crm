@@ -53,6 +53,8 @@ try{
    COMERCIAL_FOCAL:process.env.COMERCIAL_FOCAL??"",
    COMERCIAL_FOCAL_PROVIDER:process.env.COMERCIAL_FOCAL_PROVIDER??"",
    COMERCIAL_FOCAL_REASONING:process.env.COMERCIAL_FOCAL_REASONING??"",
+   COMERCIAL_FOCAL_AMPLIADO:process.env.COMERCIAL_FOCAL_AMPLIADO??"",
+   ...(process.env.COMERCIAL_FOCAL_AMPLIADO==="1" && {VOCERO_ECP_MAX_BYTES:"32768"}),
    NEA_COMERCIAL_PATH:resolve(process.env.NEA_COMERCIAL_PATH??"../nea-moto01-operativo"),
    CIRCUITO_PYTHON:resolve(process.env.CIRCUITO_PYTHON??"../nea-test-venv/Scripts/python.exe"),
    ...(process.env.NEA_MODELO_ENV && {NEA_MODELO_ENV:process.env.NEA_MODELO_ENV})});

@@ -74,6 +74,28 @@ async function estadoCotizacion(sql:TransactionSql,org:string,q:Record<string,un
     aviso:await estadoAviso(sql,org,String(q.id),Number(q.version))};
 }
 
+function permisoAvisoConsulta(texto: string): boolean {
+  const entrada=texto.normalize("NFD").replace(/\p{M}/gu,"").toLowerCase();
+  return entrada.split(/[.!?;\n]+/u).some(frase =>
+    /\bwhatsapp\b/u.test(frase) &&
+    !/\b(?:no|nunca|sin)\b[^,]{0,32}\b(?:avis|notifi|comunic|respond|envi)\w*/u.test(frase) &&
+    /\b(?:autoriz\w*|avisame|notificame|comunicame|informame|mandame|enviame)\b/u.test(frase) &&
+    /\b(?:resolucion|respuesta|resultados?)\b/u.test(frase) &&
+    !/\b(?:cotizacion|pago|cobro|contratacion|propuesta)\b/u.test(frase));
+}
+
+async function guardarPermisoAvisoConsulta(
+  sql: TransactionSql, organizationId: string, actor: string,
+  conversationId: string, consultaId: string, mensajeOrigenId: string,
+) {
+  const datos={conversationId,consultaId,mensajeOrigenId};
+  await sql`insert into comercial_evento(id,organization_id,actor,action,data)
+    select ${randomUUID()},${organizationId},${actor},'consulta_seguimiento',${JSON.stringify(datos)}::text::jsonb
+    where not exists(select 1 from comercial_evento where organization_id=${organizationId}
+      and action='consulta_seguimiento' and data->>'conversationId'=${conversationId}
+      and data->>'consultaId'=${consultaId} and data->>'mensajeOrigenId'=${mensajeOrigenId})`;
+}
+
 async function estadoAviso(sql: TransactionSql, org: string, quote: string, version: number) {
   const [aviso] = await sql`select e.data->>'estado' as estado, j.status as outbox, m.status as mensaje
     from comercial_evento e
@@ -451,6 +473,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       const equivalentes=candidatas.filter(x=>x.data.consulta===cmd.consulta ||
         objetoEquivalente(String(x.data.consulta),cmd.consulta,String(origen.text)));
       if(!mismoOrigen && equivalentes.length>1) throw new ComercialError("seleccionar_consulta",422);
+      const permiso=permisoAvisoConsulta(String(origen.text));
       const anterior=mismoOrigen??equivalentes[0];
       if(anterior) {
         if(mismoOrigen && (anterior.data.proyecto!==cmd.proyecto || anterior.data.tipo!==cmd.tipo || anterior.data.consulta!==cmd.consulta))
@@ -465,24 +488,18 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
             where not exists(select 1 from comercial_evento where organization_id=${actor.organizationId} and action='consulta_contexto'
             and data->>'consultaId'=${anterior.id} and data->>'mensajeOrigenId'=${cmd.mensajeOrigenId})`;
         }
-        const existente={consultaId:anterior.id,proyecto:cmd.proyecto,estado:anterior.estado,resultadoNegocio:'sin_cambios'};
+        if(permiso) await guardarPermisoAvisoConsulta(sql,actor.organizationId,who,cmd.conversationId,anterior.id,cmd.mensajeOrigenId);
+        const existente={consultaId:anterior.id,proyecto:cmd.proyecto,estado:anterior.estado,
+          resultadoNegocio:'sin_cambios',...(permiso?{seguimientoSolicitado:true}:{})};
         await sql`insert into comercial_reintento(organization_id,actor,key,hash,result)
           values(${actor.organizationId},${who},${cmd.requestKey},${hash},${JSON.stringify(existente)}::text::jsonb)`;
         return existente;
       }
-      result={consultaId:randomUUID(),proyecto:cmd.proyecto,estado:'pendiente',resultadoNegocio:'consulta_registrada',
+      const consultaId=randomUUID();
+      result={consultaId,proyecto:cmd.proyecto,estado:'pendiente',resultadoNegocio:'consulta_registrada',
         contactoId:String(c.contact_id)};
-      const entrada=String(origen.text).normalize("NFD").replace(/\p{M}/gu,"").toLowerCase();
-      const permiso=entrada.split(/[.!?;\n]+/u).some(frase =>
-        /\bwhatsapp\b/u.test(frase) &&
-        !/\b(?:no|nunca|sin)\b[^,]{0,32}\b(?:avis|notifi|comunic|respond|envi)\w*/u.test(frase) &&
-        /\b(?:autoriz\w*|avisame|notificame|comunicame|informame|mandame|enviame)\b/u.test(frase) &&
-        /\b(?:resolucion|respuesta|resultados?)\b/u.test(frase) &&
-        !/\b(?:cotizacion|pago|cobro|contratacion|propuesta)\b/u.test(frase));
       if(permiso) {
-        const datos={conversationId:cmd.conversationId,consultaId:result.consultaId,mensajeOrigenId:cmd.mensajeOrigenId};
-        await sql`insert into comercial_evento(id,organization_id,actor,action,data)
-          values(${randomUUID()},${actor.organizationId},${who},'consulta_seguimiento',${JSON.stringify(datos)}::text::jsonb)`;
+        await guardarPermisoAvisoConsulta(sql,actor.organizationId,who,cmd.conversationId,consultaId,cmd.mensajeOrigenId);
         result.seguimientoSolicitado=true;
       }
     } else {

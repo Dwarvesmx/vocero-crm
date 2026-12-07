@@ -228,6 +228,17 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     const [permiso]=await sql`select count(*)::int as total from comercial_evento where organization_id=${org}
       and action='consulta_seguimiento' and data->>'consultaId'=${interna.consultaId} and data->>'mensajeOrigenId'=${evaluacion}`;
     expect(permiso?.total).toBe(1);
+    const permisoNuevo=await entrada("Confirma la disponibilidad de automatización. Autorizo que comuniquen la resolución por WhatsApp.");
+    const recuperar={action:"consulta_interna",...automatizacion,mensajeOrigenId:permisoNuevo,
+      tipo:"disponibilidad",consulta:"Evaluar disponibilidad de automatización"};
+    const recuperadas=await Promise.all([call(actor,recuperar),call(actor,recuperar)]);
+    for(const recuperada of recuperadas) expect(recuperada).toMatchObject({
+      consultaId:interna.consultaId,resultadoNegocio:"sin_cambios",seguimientoSolicitado:true,
+    });
+    const permisosNuevos=await sql`select data from comercial_evento where organization_id=${org}
+      and action='consulta_seguimiento' and data->>'mensajeOrigenId'=${permisoNuevo}`;
+    expect(permisosNuevos).toHaveLength(1);
+    expect(permisosNuevos[0]?.data).toMatchObject({consultaId:interna.consultaId});
     const soloPrecio=await entrada("Quiero saber si ofrecen automatización y cuánto cuesta.");
     await expect(call(actor,{action:"preparar",...automatizacion,mensajeOrigenId:soloPrecio,nuevaNegociacion:true,
       propuesta:{conceptos:[linea]}})).rejects.toMatchObject({code:"falta_solicitud_comercial"});

@@ -1,5 +1,7 @@
 # ModoNext — índice maestro Vocero / Nea
 
+2026-12-06 · LUK-AS02 en DEV. Vocero guarda el permiso de resolución al recuperar una consulta equivalente, con origen e idempotencia. Nea conserva los recibos en la recuperación de inferencia y mantiene la atención ante fallos comerciales recuperables. Una consulta independiente puede avanzar después de leer una cotización histórica. El estado comercial y las validaciones de operaciones siguen en Vocero. Esta etapa reutiliza bandeja, despacho, historial y catálogo para la futura coordinación entre Lukas Comercial, ADMIN-01 y ModoNext Studio. La aceptación por WhatsApp sigue pendiente.
+
 2026-11-24 · CLIP-07 PROBADO en DEV. Alcance comercial por organización, atención de números nuevos con `ALLOWED_WA_IDS` activa y pruebas financieras en PostgreSQL aislado. CLIP-06 en producción según el operador. [Transición, pruebas y reversión](CLIP_07.md).
 
 2026-11-16 · Comercial V1: entrega aislada sobre producción f66a589; catálogo, cotizaciones versionadas, aprobaciones, contrataciones y pago administrativo. Sin despliegue ni habilitación de Lukas. [Implementación, evidencia y publicación](COMERCIAL_V1.md).

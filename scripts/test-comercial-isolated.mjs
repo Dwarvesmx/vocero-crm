@@ -52,6 +52,7 @@ try{
    ...local,COMERCIAL_REAL_CASES:"perfumes_luk_as02",COMERCIAL_REAL_MODEL:process.env.COMERCIAL_FOCAL ? process.env.COMERCIAL_REAL_MODEL : "z-ai/glm-5.3-flash",
    COMERCIAL_FOCAL:process.env.COMERCIAL_FOCAL??"",
    COMERCIAL_FOCAL_PROVIDER:process.env.COMERCIAL_FOCAL_PROVIDER??"",
+   COMERCIAL_FOCAL_REASONING:process.env.COMERCIAL_FOCAL_REASONING??"",
    NEA_COMERCIAL_PATH:resolve(process.env.NEA_COMERCIAL_PATH??"../nea-moto01-operativo"),
    CIRCUITO_PYTHON:resolve(process.env.CIRCUITO_PYTHON??"../nea-test-venv/Scripts/python.exe"),
    ...(process.env.NEA_MODELO_ENV && {NEA_MODELO_ENV:process.env.NEA_MODELO_ENV})});

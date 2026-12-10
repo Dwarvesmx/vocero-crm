@@ -1,5 +1,7 @@
 # ModoNext — índice maestro Vocero / Nea
 
+2026-12-10 · LUK-AS02 en DEV. Vocero conserva los hechos acreditados de lotes mixtos y prioriza presupuesto y flexibilidad con su proyecto y fecha de confirmación. Nea conserva la prioridad, los recibos independientes y la trazabilidad por turno. Se validaron con Sol Medium un retorno desde ECP y una consulta autorizada en PostgreSQL aislado. Aceptación comercial por WhatsApp pendiente.
+
 2026-12-07 · LUK-AS02 en DEV. La proyección comercial admite un límite explícito coordinado en Vocero y Nea. Nea conserva los recibos al revisar respuestas y distingue un fallo técnico de una transferencia solicitada. Los casos focales de autorización y presupuesto se evaluaron con modelos reales en PostgreSQL aislado. Pendiente la aceptación comercial por WhatsApp.
 
 2026-12-06 · LUK-AS02 en DEV. Vocero guarda el permiso de resolución al recuperar una consulta equivalente, con origen e idempotencia. Nea conserva los recibos en la recuperación de inferencia y mantiene la atención ante fallos comerciales recuperables. Una consulta independiente puede avanzar después de leer una cotización histórica. El estado comercial y las validaciones de operaciones siguen en Vocero. Esta etapa reutiliza bandeja, despacho, historial y catálogo para la futura coordinación entre Lukas Comercial, ADMIN-01 y ModoNext Studio. La aceptación por WhatsApp sigue pendiente.

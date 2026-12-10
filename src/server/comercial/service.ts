@@ -412,9 +412,9 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       }
     } else if (cmd.action === "memoria") {
       const c=await contexto(sql,actor,cmd.conversationId);
-      const datos=await guardarMemoria(sql,actor,cmd,String(c.contact_id));
+      const {datos,descartados}=await guardarMemoria(sql,actor,cmd,String(c.contact_id));
       if(!datos.length) return {resultadoNegocio:"sin_cambios",datos:0};
-      result={resultadoNegocio:"memoria_actualizada",datos:datos.length,
+      result={resultadoNegocio:"memoria_actualizada",datos:datos.length,...(descartados ? {descartados} : {}),
         memoriaEvento:{...cmd,datos,contactoId:String(c.contact_id)}};
     } else if (cmd.action === "consulta_seguimiento") {
       const solicitudes=await sql`select e.id,m.text,e.data->>'proyecto' as proyecto,e.data->>'consulta' as pregunta,

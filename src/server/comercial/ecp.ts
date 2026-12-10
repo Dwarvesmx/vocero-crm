@@ -8,7 +8,7 @@ const normal = (texto:string) => texto.normalize("NFC").toLocaleLowerCase("es-MX
 const clave = (d:DatoGuardado) => [normal(d.proyecto??""),d.campo,d.clase].join("\u001f");
 const reservado = /https?:\/\/|[\w.+-]+@[\w.-]+\.\w+|(?:\d[\s.-]*){10,}|\b(?:contraseña|credencial|api[-_ ]?key|token secreto|clabe)\b/iu;
 
-async function datosVigentes(sql:TransactionSql,org:string,contacto:string,hilo:string) {
+async function datosVigentes(sql:TransactionSql,org:string,contacto:string,hilo:string,priorizar=false) {
   return sql<{dato:DatoGuardado;origen:string}[]>`
     select dato,origen from (
       select distinct on (lower(coalesce(dato->>'proyecto','')),dato->>'campo',dato->>'clase')
@@ -20,7 +20,10 @@ async function datosVigentes(sql:TransactionSql,org:string,contacto:string,hilo:
       where e.organization_id=${org} and e.action='memoria'
         and e.data->>'contactoId'=${contacto} and e.data->>'conversationId'=${hilo}
       order by lower(coalesce(dato->>'proyecto','')),dato->>'campo',dato->>'clase',m.created_at desc,e.created_at desc,e.id desc
-    ) recientes order by origen desc,created_at desc,id desc limit 120`;
+    ) recientes order by
+      case when ${priorizar}::boolean and dato->>'clase'='hecho_cliente'
+        and dato->>'campo' in ('presupuesto','flexibilidad') then 0 else 1 end,
+      origen desc,created_at desc,id desc limit 120`;
 }
 
 export async function guardarMemoria(sql:TransactionSql,actor:Actor,cmd:Memoria,contactoId:string) {
@@ -32,13 +35,16 @@ export async function guardarMemoria(sql:TransactionSql,actor:Actor,cmd:Memoria,
   const vigentes = new Map((await datosVigentes(sql,actor.organizationId,contactoId,cmd.conversationId)).map(f=>[clave(f.dato),f]));
   const datos:DatoGuardado[]=[];
   const vistos=new Set<string>();
+  let descartados=0;
   for(const d of cmd.datos) {
     const k=clave(d);
     if(vistos.has(k)) throw new ComercialError("memoria_ambigua",422);
     vistos.add(k);
     if(reservado.test([d.valor,d.evidencia,d.proyecto].join(" ")) || !base.includes(normal(d.evidencia)) ||
-       (d.clase==="hecho_cliente" && !normal(d.evidencia).includes(normal(d.valor))))
-      throw new ComercialError("memoria_sin_evidencia",422);
+       (d.clase==="hecho_cliente" && !normal(d.evidencia).includes(normal(d.valor)))) {
+      descartados++;
+      continue;
+    }
     const anterior=vigentes.get(k);
     // Una reconfirmación posterior actualiza la evidencia aunque conserve el valor.
     // Así una corrección intermedia procesada con retraso no se vuelve vigente.
@@ -46,18 +52,20 @@ export async function guardarMemoria(sql:TransactionSql,actor:Actor,cmd:Memoria,
     const {evidencia:_evidencia,...dato}=d;
     datos.push(dato);
   }
-  return datos;
+  if (!datos.length && descartados) throw new ComercialError("memoria_sin_evidencia",422);
+  return {datos,descartados};
 }
 
 export async function leerEcp(sql:TransactionSql,org:string,contacto:string,hilo:string,nombre:string|null) {
-  const datos = await datosVigentes(sql,org,contacto,hilo);
-  const memoria:DatoGuardado[]=[];
+  const datos = await datosVigentes(sql,org,contacto,hilo,true);
+  const memoria:(DatoGuardado & {confirmadoEn:string})[]=[];
   const configurado = Number(process.env.VOCERO_ECP_MAX_BYTES);
   const limite = Number.isSafeInteger(configurado) && configurado > 0 ? configurado : 8192;
   // Preferir hechos y señales recientes, manteniendo las hipótesis etiquetadas.
-  for(const {dato} of [...datos.filter(x=>x.dato.clase==="hecho_cliente"),...datos.filter(x=>x.dato.clase!=="hecho_cliente")]) {
-    if(Buffer.byteLength(JSON.stringify([...memoria,dato]),"utf8")>limite) continue;
-    memoria.push(dato);
+  for(const {dato,origen} of [...datos.filter(x=>x.dato.clase==="hecho_cliente"),...datos.filter(x=>x.dato.clase!=="hecho_cliente")]) {
+    const confirmado={...dato,confirmadoEn:origen};
+    if(Buffer.byteLength(JSON.stringify([...memoria,confirmado]),"utf8")>limite) continue;
+    memoria.push(confirmado);
   }
   return {nombre:nombre?.slice(0,120)??null,memoria};
 }

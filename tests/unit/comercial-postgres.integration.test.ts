@@ -83,17 +83,29 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     const vigente=await comercialLeer(actor,hilo);
     expect(vigente.ecp?.memoria.filter(d=>d.campo==="presupuesto" && d.clase==="hecho_cliente").map(d=>d.valor)).toEqual(["$800 MXN"]);
 
+    const datoFlexible=await entrada("Tengo margen si el alcance lo justifica.");
+    const recursos={campo:"flexibilidad",clase:"hecho_cliente",proyecto:"Difusión",
+      valor:"Tengo margen si el alcance lo justifica",evidencia:"Tengo margen si el alcance lo justifica"};
+    const mixta=await call(actor,{...cmd,mensajeOrigenId:datoFlexible,
+      datos:[recursos,{...hecho,proyecto:"Sin evidencia",valor:"$9,000 MXN"}]});
+    expect(mixta).toMatchObject({resultadoNegocio:"memoria_actualizada",datos:1,descartados:1});
+    const fuenteReciente=await entrada("Hay materiales disponibles");
     await sql`insert into comercial_evento(id,organization_id,actor,action,data)
       select 'ecp-capacidad-'||i,${org},'fixture','memoria',
         jsonb_build_object('conversationId',${hilo}::text,'contactoId',${hilo}::text,
-          'mensajeOrigenId',${posterior}::text,'datos',jsonb_build_array(jsonb_build_object(
+          'mensajeOrigenId',${fuenteReciente}::text,'datos',jsonb_build_array(jsonb_build_object(
             'proyecto','Proyecto '||i,'campo','recursos','clase','hecho_cliente','valor',repeat('insumos ',18))))
-      from generate_series(1,100) as i`;
+      from generate_series(1,130) as i`;
     vi.stubEnv("VOCERO_ECP_MAX_BYTES","32768");
     try {
       const ampliado=await comercialLeer(actor,hilo);
       const memoria=ampliado.ecp?.memoria ?? [];
-      expect(memoria.filter(d=>d.campo==="recursos")).toHaveLength(100);
+      expect(memoria.filter(d=>d.campo==="recursos").length).toBeGreaterThan(110);
+      expect(memoria.slice(0,2)).toEqual(expect.arrayContaining([
+        expect.objectContaining({campo:"presupuesto",proyecto:"Difusión",valor:"$800 MXN",confirmadoEn:expect.any(String)}),
+        expect.objectContaining({campo:"flexibilidad",proyecto:"Difusión",valor:recursos.valor}),
+      ]));
+      expect(JSON.stringify(memoria)).not.toContain("$9,000 MXN");
       expect(Buffer.byteLength(JSON.stringify(memoria),"utf8")).toBeGreaterThan(12288);
       expect(Buffer.byteLength(JSON.stringify(memoria),"utf8")).toBeLessThanOrEqual(32768);
     } finally { vi.unstubAllEnvs(); }

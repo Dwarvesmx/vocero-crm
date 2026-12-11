@@ -9,7 +9,12 @@ export async function leerConsultas(sql:TransactionSql,org:string,hilo?:string) 
   return sql`select e.id, c.id as "conversationId",p.name as cliente,
     e.data->>'proyecto' as proyecto,e.data->>'tipo' as tipo,e.data->>'consulta' as consulta,
     e.created_at as "creadaEn", transicion.created_at as "actualizadaEn",transicion.responsable,
-    transicion.respuesta,coalesce(transicion.revision,0)::int as revision,
+    transicion.respuesta,
+    array(select a.data->>'ampliacion' from comercial_evento a
+      where a.organization_id=e.organization_id and a.action='consulta_contexto'
+        and a.data->>'conversationId'=c.id and a.data->>'consultaId'=e.id and a.data ? 'ampliacion'
+      order by a.created_at desc,a.id desc limit 5) as ampliaciones,
+    coalesce(transicion.revision,0)::int as revision,
     case when salida.id is not null then 'comunicada' else coalesce(transicion.estado,'pendiente') end as estado,
     salida.id as "mensajeSalidaId",presupuesto.valor as presupuesto,
     case when aviso.status='incierto' then 'incierto'
@@ -141,7 +146,7 @@ export async function prepararAvisosResolucion() {
         continue;
       }
       const mensaje=randomUUID(),job=randomUUID();
-      const texto=`Sobre «${ruta.proyecto}»: ${ruta.respuesta}\n\nEsta respuesta no confirma una cotización, contratación ni pago. Podemos revisar el siguiente paso por aquí.`;
+      const texto=`Sobre «${ruta.proyecto}»: ${ruta.respuesta}\n\nSi te parece, podemos revisar juntos el siguiente paso.`;
       await sql`insert into message(id,organization_id,conversation_id,direction,type,text,status,origin,scope_kind,ai_generated)
         values(${mensaje},${evento.organization_id},${ruta.hilo},'out','text',${texto},'pending','operator','commercial',true)`;
       await sql`insert into zernio_whatsapp_outbox(id,organization_id,conversation_id,message_id,account_ref,thread_ref,request_key,status)

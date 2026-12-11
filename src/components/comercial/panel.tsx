@@ -45,7 +45,7 @@ type Datos = { clipDisponible?: boolean; productos: Producto[]; cotizaciones: Co
   verificacion?: Comprobante[]; versiones: {version:number;snapshot:Snapshot}[] };
 const dinero = (n: number | null) => n === null ? "Pendiente" : new Intl.NumberFormat("es-MX",{style:"currency",currency:"MXN"}).format(n/100);
 const field = "w-full rounded-md border bg-background p-2 text-sm";
-export function ComercialPanel({pedidoInicial}: {pedidoInicial?: string} = {}) {
+export function ComercialPanel({pedidoInicial,timezone}: {pedidoInicial?: string; timezone:string}) {
   const [datos,setDatos] = useState<Datos>({productos:[],cotizaciones:[],pedidos:[],eventos:[],versiones:[]});
   const [vista,setVista] = useState(pedidoInicial ? "Contrataciones y pagos" : "Cotizaciones y aprobaciones");
   const [navegacion,navegar] = useReducer(navegarComercial,navegacionInicial);
@@ -119,7 +119,7 @@ export function ComercialPanel({pedidoInicial}: {pedidoInicial?: string} = {}) {
     <h1 className="text-2xl font-semibold">Comercial</h1>
     <nav className="grid grid-cols-2 gap-1 rounded-xl border bg-card p-1 sm:flex sm:flex-wrap sm:gap-2" aria-label="Vistas comerciales">{["Catálogo y extras","Cotizaciones y aprobaciones","Contrataciones y pagos","Consultas internas"].map(v => <Button key={v} variant={vista===v?"default":"outline"} disabled={busy} className="min-h-11 h-auto min-w-0 whitespace-normal px-1 py-2 text-xs sm:px-4 sm:text-sm" aria-current={vista===v?"page":undefined} onClick={()=>cambiarVista(v)}>{v}{v==="Consultas internas" && Boolean(datos.consultas?.filter(c=>c.estado==="pendiente").length) && <span className="ml-1">{datos.consultas?.filter(c=>c.estado==="pendiente").length}</span>}</Button>)}</nav>
     <p role="status" className={mensaje ? "text-sm" : "sr-only"}>{mensaje}</p>
-    {vista==="Consultas internas" && <ConsultasComerciales consultas={datos.consultas??[]} busy={busy} enviar={enviar}/>}
+    {vista==="Consultas internas" && <ConsultasComerciales timezone={timezone} consultas={datos.consultas??[]} busy={busy} enviar={enviar}/>}
     {vista === "Catálogo y extras" && <>
       {!editor && <CatalogoLista productos={datos.productos} revisiones={revisiones} busy={busy} editar={setEditor}
         nuevo={()=>setEditor({id:"",nombre:"",descripcion:"",tipo:"producto",caracteristicas:[],exclusiones:[],unico:null,mensual:null,precioEstado:"pendiente",limites:{},compatibles:[],activo:true,condiciones:""})} />}

@@ -282,8 +282,9 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
         proyecto:q.proyecto as string|null,folio:q.folio as string,version:q.version as number,estado:q.estado as string,
         avisoAutorizado:Boolean(q.consentimiento?.registrado)}))}}),
       ...(actor.userId && canConfigure(actor.role) && {consultas}),
-      ...(!actor.userId && {consultas:consultas.map(({id,proyecto,tipo,estado,consulta,respuesta,seguimientoSolicitado})=>({
-        id,proyecto,tipo,estado,seguimientoSolicitado,objeto:[...objetoConsulta(String(consulta??""))].slice(0,60),
+      ...(!actor.userId && {consultas:consultas.map(({id,proyecto,tipo,estado,consulta,respuesta,seguimientoSolicitado,estadoAviso,ampliaciones})=>({
+        id,proyecto,tipo,estado,seguimientoSolicitado,estadoAviso,
+        objeto:[...objetoConsulta([consulta,...(ampliaciones??[])].join(" "))].slice(0,60),
         ...(estado!=='en_revision' && respuesta && {respuesta})
       }))}),
       ...(!actor.userId && { modalidadesComerciales: true, seguimientoConsultas: true }),
@@ -472,25 +473,32 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       const mismoOrigen=candidatas.find(x=>x.data.mensajeOrigenId===cmd.mensajeOrigenId);
       const equivalentes=candidatas.filter(x=>x.data.consulta===cmd.consulta ||
         objetoEquivalente(String(x.data.consulta),cmd.consulta,String(origen.text)));
-      if(!mismoOrigen && equivalentes.length>1) throw new ComercialError("seleccionar_consulta",422);
+      const seleccionada=cmd.consultaId && candidatas.find(x=>x.id===cmd.consultaId &&
+        x.estado!=="resuelta" && x.data.proyecto===cmd.proyecto && x.data.tipo===cmd.tipo);
+      if(cmd.consultaId && (!seleccionada || (mismoOrigen && mismoOrigen.id!==cmd.consultaId)))
+        throw new ComercialError("consulta_no_ampliable",422);
+      if(!seleccionada && !mismoOrigen && equivalentes.length>1) throw new ComercialError("seleccionar_consulta",422);
       const permiso=permisoAvisoConsulta(String(origen.text));
-      const anterior=mismoOrigen??equivalentes[0];
+      const anterior=mismoOrigen || seleccionada || equivalentes[0];
       if(anterior) {
         if(mismoOrigen && (anterior.data.proyecto!==cmd.proyecto || anterior.data.tipo!==cmd.tipo || anterior.data.consulta!==cmd.consulta))
           throw new ComercialError('mensaje_origen_reutilizado',422);
         const objetoOriginal=objetoConsulta(String(anterior.data.consulta));
         const aportes=[...objetoConsulta(String(origen.text))].filter(p=>!objetoOriginal.has(p));
-        if(!mismoOrigen && anterior.data.consulta!==cmd.consulta && aportes.length &&
-          aportes.some(p=>objetoConsulta(cmd.consulta).has(p))) {
-          const evidencia={conversationId:cmd.conversationId,consultaId:anterior.id,mensajeOrigenId:cmd.mensajeOrigenId};
-          await sql`insert into comercial_evento(id,organization_id,actor,action,data)
+        let ampliada=false;
+        if(!mismoOrigen && anterior.data.consulta!==cmd.consulta && (seleccionada ||
+          (aportes.length && aportes.some(p=>objetoConsulta(cmd.consulta).has(p))))) {
+          const evidencia={conversationId:cmd.conversationId,consultaId:anterior.id,
+            mensajeOrigenId:cmd.mensajeOrigenId,ampliacion:cmd.consulta};
+          const [guardada]=await sql`insert into comercial_evento(id,organization_id,actor,action,data)
             select ${randomUUID()},${actor.organizationId},${who},'consulta_contexto',${JSON.stringify(evidencia)}::text::jsonb
             where not exists(select 1 from comercial_evento where organization_id=${actor.organizationId} and action='consulta_contexto'
-            and data->>'consultaId'=${anterior.id} and data->>'mensajeOrigenId'=${cmd.mensajeOrigenId})`;
+            and data->>'consultaId'=${anterior.id} and data->>'mensajeOrigenId'=${cmd.mensajeOrigenId}) returning id`;
+          ampliada=Boolean(guardada);
         }
         if(permiso) await guardarPermisoAvisoConsulta(sql,actor.organizationId,who,cmd.conversationId,anterior.id,cmd.mensajeOrigenId);
         const existente={consultaId:anterior.id,proyecto:cmd.proyecto,estado:anterior.estado,
-          resultadoNegocio:'sin_cambios',...(permiso?{seguimientoSolicitado:true}:{})};
+          resultadoNegocio:ampliada && cmd.consultaId?'consulta_ampliada':'sin_cambios',...(permiso?{seguimientoSolicitado:true}:{})};
         await sql`insert into comercial_reintento(organization_id,actor,key,hash,result)
           values(${actor.organizationId},${who},${cmd.requestKey},${hash},${JSON.stringify(existente)}::text::jsonb)`;
         return existente;

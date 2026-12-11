@@ -143,10 +143,12 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
       ]);
       expect(ambos.filter(x=>x.status==="fulfilled")).toHaveLength(1);
       expect((await comercialLeer({...actor},hilo)).consultas).toEqual([expect.objectContaining({proyecto:"Difusión",estado:"requiere_informacion"})]);
-      await call(owner,{...administrar,estado:"resuelta",revision:2,respuesta:"Podemos evaluar el alcance de la campaña."});
+      const respuesta="Podemos evaluar el alcance de la campaña. " + "Información aprobada. ".repeat(166).trim();
+      await expect(call(owner,{...administrar,estado:"resuelta",revision:2,respuesta:respuesta+"x".repeat(3800)})).rejects.toThrow();
+      await call(owner,{...administrar,estado:"resuelta",revision:2,respuesta});
       expect(await call(actor,solicitud)).toMatchObject({consultaId,estado:"resuelta",resultadoNegocio:"sin_cambios"});
       const lista=(await comercialLeer({...actor},hilo)).consultas;
-      expect(lista).toEqual([expect.objectContaining({proyecto:"Difusión",estado:"resuelta",respuesta:"Podemos evaluar el alcance de la campaña."})]);
+      expect(lista).toEqual([expect.objectContaining({proyecto:"Difusión",estado:"resuelta",respuesta})]);
       expect(lista?.[0]).not.toHaveProperty("responsable");
       vi.stubEnv("ZERNIO_WHATSAPP_ENABLED","true");
       vi.stubEnv("ZERNIO_NEA_AUTO_ENABLED","true");
@@ -190,7 +192,7 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
         vi.unstubAllEnvs();
       }
       await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind,ai_generated,status)
-        values(${randomUUID()},${org},${hilo},'out','Sobre «Difusión»: Podemos evaluar el alcance de la campaña.','commercial',true,'sent')`;
+        values(${randomUUID()},${org},${hilo},'out',${'Sobre «Difusión»: '+respuesta},'commercial',true,'sent')`;
       const despues=await comercialLeer(owner,hilo);
       expect(despues.consultas).toEqual([expect.objectContaining({estado:"comunicada",responsable:"Operador"})]);
       expect(despues.cotizaciones).toHaveLength(0);
@@ -211,6 +213,15 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
       expect(reformulada).toMatchObject({consultaId:inicial.consultaId,resultadoNegocio:"sin_cambios"});
       const ampliaciones=await sql`select id from comercial_evento where organization_id=${org} and action='consulta_contexto' and data->>'consultaId'=${inicial.consultaId}`;
       expect(ampliaciones).toHaveLength(1);
+      const cambio={...inventario,consultaId:inicial.consultaId,
+        mensajeOrigenId:await entrada("Agreguen que operamos desde dos sucursales."),
+        consulta:"Evaluar operación en dos sucursales como parte de la solicitud vigente."};
+      await expect(call(actor,{...cambio,proyecto:"Otro proyecto"})).rejects.toMatchObject({code:"consulta_no_ampliable"});
+      expect(await call(actor,cambio)).toMatchObject({consultaId:inicial.consultaId,resultadoNegocio:"consulta_ampliada"});
+      expect(await call(actor,cambio)).toMatchObject({consultaId:inicial.consultaId,resultadoNegocio:"sin_cambios"});
+      expect((await comercialLeer(owner,hilo)).consultas).toContainEqual(expect.objectContaining({
+        id:inicial.consultaId,ampliaciones:expect.arrayContaining([cambio.consulta]),
+      }));
       const distinta=await call(actor,{...inventario,mensajeOrigenId:await entrada("¿Pueden abrir una tienda de bicicletas?"),consulta:"Evaluar tienda de bicicletas."});
       expect(distinta.consultaId).not.toBe(inicial.consultaId);
       const avisoInventario={action:"consulta_seguimiento",conversationId:hilo,consultaId:inicial.consultaId,

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { RESOLUCION_CONSULTA_MAX } from "@/lib/comercial-consultas";
 import { Button } from "@/components/ui/button";
 
 const estados = {
@@ -11,7 +12,7 @@ export type ConsultaComercial = {
   id:string;conversationId:string;cliente:string|null;proyecto:string;tipo:string;consulta:string;
   presupuesto:string|null;estado:keyof typeof estados;revision:number;responsable:string|null;
   creadaEn:string;actualizadaEn:string|null;respuesta:string|null;mensajeSalidaId:string|null;precioAutorizado:boolean;
-  estadoAviso?:string|null;motivoAviso?:string|null;
+  ampliaciones?:string[];seguimientoSolicitado?:boolean;estadoAviso?:string|null;motivoAviso?:string|null;
 };
 
 const motivosAviso: Record<string,string> = {
@@ -23,12 +24,18 @@ const motivosAviso: Record<string,string> = {
   resolucion_ya_comunicada:"La resolución ya se comunicó en el hilo",
 };
 
-const fecha = (iso:string) => new Date(iso).toLocaleString("es-MX",{dateStyle:"medium",timeStyle:"short"});
+const tipos: Record<string,string> = {
+  disponibilidad:"Disponibilidad", precio:"Precio", alcance:"Alcance", alternativas:"Alternativas",
+  facilidades:"Facilidades de pago", descuento:"Descuento", condiciones:"Condiciones especiales",
+};
 
-function Consulta({consulta:c,busy,enviar}:{
-  consulta:ConsultaComercial;busy:boolean;enviar:(cmd:Record<string,unknown>)=>Promise<boolean>;
+function Consulta({consulta:c,busy,enviar,timezone}:{
+  consulta:ConsultaComercial;busy:boolean;timezone:string;enviar:(cmd:Record<string,unknown>)=>Promise<boolean>;
 }) {
   const [respuesta,setRespuesta]=useState("");
+  const longitud=respuesta.trim().length;
+  const excedida=longitud>RESOLUCION_CONSULTA_MAX;
+  const fecha=(iso:string)=>new Date(iso).toLocaleString("es-MX",{dateStyle:"medium",timeStyle:"short",timeZone:timezone});
   const guardar=async(estado:"en_revision"|"requiere_informacion"|"resuelta") => {
     const guardada=await enviar({action:"consulta_resolver",conversationId:c.conversationId,consultaId:c.id,revision:c.revision,
       estado,...(estado!=="en_revision" && {respuesta:respuesta.trim()})});
@@ -39,7 +46,16 @@ function Consulta({consulta:c,busy,enviar}:{
       <div><h2 className="font-semibold">{c.proyecto}</h2><p className="text-sm text-muted-foreground">{c.cliente||"Prospecto"} · {fecha(c.creadaEn)}</p></div>
       <span className="rounded-md border px-2 py-1 text-xs">{estados[c.estado]}</span>
     </header>
+    <p className="text-xs text-muted-foreground">
+      Folio <span className="break-all font-mono">{c.id}</span> · {tipos[c.tipo]??c.tipo}
+    </p>
     <p className="text-sm">{c.consulta}</p>
+    {!!c.ampliaciones?.length&&<ul className="space-y-1 border-l pl-3 text-sm">
+      {c.ampliaciones.map((texto,i)=><li key={i}>Ampliación · {texto}</li>)}
+    </ul>}
+    <p className="text-sm text-muted-foreground">{c.seguimientoSolicitado
+      ? "Solicitud de aviso registrada. El permiso se vuelve a comprobar al despachar."
+      : "Sin solicitud de aviso registrada."}</p>
     {c.presupuesto&&<p className="text-sm">Presupuesto declarado · {c.presupuesto}</p>}
     {c.precioAutorizado&&<p className="text-sm font-medium">Precio autorizado en la cotización vinculada</p>}
     {c.responsable&&<p className="text-sm text-muted-foreground">Responsable · {c.responsable}{c.actualizadaEn&&` · ${fecha(c.actualizadaEn)}`}</p>}
@@ -54,23 +70,27 @@ function Consulta({consulta:c,busy,enviar}:{
     </p>}
     {c.estado!=="resuelta"&&c.estado!=="comunicada"&&<div className="space-y-2">
       <label className="block text-sm font-medium" htmlFor={`consulta-${c.id}`}>Respuesta para el prospecto</label>
-      <textarea id={`consulta-${c.id}`} className="w-full rounded-md border bg-background p-2 text-sm" rows={3}
-        value={respuesta} maxLength={600} disabled={busy} onChange={e=>setRespuesta(e.target.value)}
+      <textarea id={`consulta-${c.id}`} className="min-h-32 w-full resize-y rounded-md border bg-background p-2 text-sm" rows={5}
+        value={respuesta} aria-invalid={excedida} aria-describedby={`consulta-limite-${c.id}`} disabled={busy} onChange={e=>setRespuesta(e.target.value)}
         placeholder="Indica la resolución o el dato que falta. Las tarifas se autorizan desde la cotización."/>
+      <p id={`consulta-limite-${c.id}`} className={excedida?"text-sm text-destructive":"text-sm text-muted-foreground"}>
+        {longitud.toLocaleString("es-MX")} / {RESOLUCION_CONSULTA_MAX.toLocaleString("es-MX")} caracteres.
+        {excedida&&" Acorta el texto para poder guardarlo. El contenido pegado se conserva."}
+      </p>
       <div className="flex flex-wrap gap-2">
         {c.estado!=="en_revision"&&<Button variant="outline" disabled={busy} onClick={()=>void guardar("en_revision")}>Tomar en revisión</Button>}
-        <Button variant="outline" disabled={busy||respuesta.trim().length<3} onClick={()=>void guardar("requiere_informacion")}>Pedir información</Button>
-        <Button disabled={busy||respuesta.trim().length<3} onClick={()=>void guardar("resuelta")}>Guardar resolución</Button>
+        <Button variant="outline" disabled={busy||longitud<3||excedida} onClick={()=>void guardar("requiere_informacion")}>Pedir información</Button>
+        <Button disabled={busy||longitud<3||excedida} onClick={()=>void guardar("resuelta")}>Guardar resolución</Button>
       </div>
     </div>}
   </article>;
 }
 
-export function ConsultasComerciales({consultas,busy,enviar}:{
-  consultas:ConsultaComercial[];busy:boolean;enviar:(cmd:Record<string,unknown>)=>Promise<boolean>;
+export function ConsultasComerciales({consultas,busy,enviar,timezone}:{
+  consultas:ConsultaComercial[];busy:boolean;timezone:string;enviar:(cmd:Record<string,unknown>)=>Promise<boolean>;
 }) {
   return <section aria-label="Consultas internas" className="space-y-3">
-    {consultas.length ? consultas.map(c=><Consulta key={c.id} consulta={c} busy={busy} enviar={enviar}/>) :
+    {consultas.length ? consultas.map(c=><Consulta key={c.id} consulta={c} timezone={timezone} busy={busy} enviar={enviar}/>) :
       <p className="text-sm text-muted-foreground">Aún no hay consultas internas.</p>}
   </section>;
 }

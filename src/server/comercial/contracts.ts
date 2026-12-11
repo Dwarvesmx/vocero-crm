@@ -1,3 +1,4 @@
+import { RESOLUCION_CONSULTA_MAX } from "@/lib/comercial-consultas";
 import { z } from "zod";
 
 const id = z.string().trim().min(1).max(120);
@@ -71,11 +72,11 @@ export const comandoSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("preparar"), requestKey: id, conversationId: id, propuesta: propuestaSchema, mensajeOrigenId: id.optional(), cotizacionId: id.optional(), consultaId:id.optional(), nuevaNegociacion: z.boolean().optional(), actualizarAlcance: z.boolean().optional(), version:z.number().int().positive().optional(), proyecto: z.string().trim().min(3).max(120).optional() }).strict(),
   z.object({ action: z.literal("memoria"), requestKey:id, conversationId:id, mensajeOrigenId:id,
     datos:z.array(datoEcp).min(1).max(4) }).strict(),
-  z.object({ action: z.literal("consulta_interna"), requestKey: id, conversationId: id, mensajeOrigenId: id, proyecto: z.string().trim().min(3).max(120), tipo: z.enum(tiposConsulta), consulta: z.string().trim().min(3).max(600) }).strict(),
+  z.object({ action: z.literal("consulta_interna"), consultaId: id.optional(), requestKey: id, conversationId: id, mensajeOrigenId: id, proyecto: z.string().trim().min(3).max(120), tipo: z.enum(tiposConsulta), consulta: z.string().trim().min(3).max(600) }).strict(),
   z.object({ action: z.literal("consulta_seguimiento"), requestKey: id, conversationId: id, consultaId: id, mensajeOrigenId: id }).strict(),
   z.object({ action: z.literal("consulta_resolver"), requestKey: id, conversationId: id, consultaId: id,
     estado:z.enum(["en_revision","requiere_informacion","resuelta"]).optional(),
-    revision:z.number().int().nonnegative().optional(), respuesta: z.string().trim().min(3).max(600).optional() }).strict(),
+    revision:z.number().int().nonnegative().optional(), respuesta: z.string().trim().min(3).max(RESOLUCION_CONSULTA_MAX).optional() }).strict(),
   z.object({ action: z.literal("revisar"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), propuesta: propuestaSchema }).strict(),
   z.object({ action: z.literal("decidir"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), decision: z.enum(["aprobar", "rechazar"]), motivo: texto }).strict(),
   z.object({ action: z.literal("solicitar_aprobacion"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), mensajeAvisoId: id.optional(), eventoDiagnosticoId: id.optional() }).strict(),

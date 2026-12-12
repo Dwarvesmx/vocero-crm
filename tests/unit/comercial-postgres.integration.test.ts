@@ -1078,8 +1078,10 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     await sql`update conversation set channel='whatsapp',channel_thread_ref='hilo-sintetico',last_inbound_at=clock_timestamp(),ai_enabled=true where id='conv'`;
     const origen='consent-aviso';
     const texto='Quiero cotizar un catálogo para 12 productos para un proyecto nuevo. También te autorizo expresamente a avisarme por este WhatsApp cuando la cotización esté aprobada.';
+    // La autorización precede a su cotización, pero no debe antedatarse a
+    // mensajes ya persistidos por los casos anteriores del mismo hilo.
     await sql`insert into message(id,organization_id,conversation_id,direction,text,created_at)
-      values(${origen},${owner.organizationId},'conv','in',${texto},clock_timestamp()-interval '1 second')`;
+      values(${origen},${owner.organizationId},'conv','in',${texto},clock_timestamp())`;
     const q=await call(bot,{action:'preparar',conversationId:'conv',mensajeOrigenId:origen,nuevaNegociacion:true,
       propuesta:{conceptos:[{productoId:'estandar',cantidad:1}],especial:'Catálogo sintético'}});
     const ref={conversationId:'conv',cotizacionId:q.cotizacionId,version:1};

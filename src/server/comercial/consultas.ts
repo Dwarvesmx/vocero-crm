@@ -120,7 +120,7 @@ async function rutaResolucion(sql:TransactionSql,org:string,evento:string) {
         join message nuevo on nuevo.organization_id=m.organization_id and nuevo.conversation_id=m.conversation_id
           and nuevo.direction='in' and nuevo.scope_kind='commercial' and nuevo.created_at>m.created_at
         where s.organization_id=r.organization_id and s.action='consulta_seguimiento'
-          and s.data->>'consultaId'=q.id and s.data ? 'decisionId'
+          and s.data->>'consultaId'=q.id and s.data->>'operacion'='aviso_resolucion'
           and not ${revocacionPosterior(sql,true)}
           and not exists(select 1 from comercial_evento mas_reciente join message permiso
             on permiso.organization_id=mas_reciente.organization_id and permiso.id=mas_reciente.data->>'mensajeOrigenId'

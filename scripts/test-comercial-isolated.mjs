@@ -63,6 +63,9 @@ try{
   ejecutar(resolve("../nea-test-venv/Scripts/python.exe"),["-m","pytest","-q","../nea-moto01-operativo/tests/test_pg_store.py","-k","dispatch_commit_duplicate_recovery_and_concurrent_owner or dispatch_queued_survives_new_store_instance"],{...local,TEST_DATABASE_URL:dsn,PYTHONPATH:resolve("../nea-moto01-operativo")});
  } else if(process.argv.includes("--luk-as02-limites")){
   ejecutar(resolve("../nea-test-venv/Scripts/python.exe"),["-m","pytest","-q","../nea-moto01-operativo/tests/test_consumo_luk_as02.py"],{...local,PYTHONPATH:resolve("../nea-moto01-operativo")});
+ } else if(process.argv.includes("--luk-as02-decisiones")){
+  ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts",
+   "-t","LUK-AS02 decisión contextual|LUK-AS02 revoca"],local);
  } else if(process.argv.includes("--luk-as02-continuidad")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts",
    "-t","LUK-AS02 pospone|LUK-AS02 revoca"],local);
@@ -72,7 +75,7 @@ try{
   const zernio=postgres(zernioDsn,{max:1,onnotice(){}});
   try{await migrate(drizzle(zernio),{migrationsFolder:resolve("drizzle")});}finally{await zernio.end();}
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/zernio-postgres.integration.test.ts",
-   "-t","ingesta de texto|contrato bot conserva|retiene la pausa"],{...local,DATABASE_URL:zernioDsn,
+   "-t","ingesta de texto|contrato bot conserva|retiene la pausa|conserva tres mensajes"],{...local,DATABASE_URL:zernioDsn,
     VOCERO_TEST_POSTGRES:"1",VOCERO_TEST_PGDATA:data});
  } else if(process.argv.includes("--luk-as02-cierre")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","ECP y bandeja|LUK-AS02 conserva"],local);

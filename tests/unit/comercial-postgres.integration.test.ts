@@ -49,6 +49,125 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     await call(owner,{action:"catalogo",producto:{...producto,id:"extra",tipo:"extra",unico:29000,compatibles:["estandar"]}});
   });
   afterAll(async()=>{await sql?.end();});
+  it("LUK-AS02 decisión contextual sobre el aviso usa la pregunta entregada y el despacho del cliente",async()=>{
+    const org=owner.organizationId, hilo="decisiones-lab", actor={...bot,conversationId:hilo};
+    await sql`insert into contact(id,organization_id,wa_identity,name) values(${hilo},${org},${hilo},'Sintético')`;
+    await sql`insert into conversation(id,organization_id,contact_id,is_test,channel,channel_thread_ref,last_inbound_at,ai_enabled)
+      values(${hilo},${org},${hilo},false,'whatsapp','hilo-ficticio',clock_timestamp(),true)`;
+    const entrada=async(text:string)=>{
+      const id=randomUUID();
+      await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind)
+        values(${id},${org},${hilo},'in',${text},'commercial')`;
+      return id;
+    };
+    const despacho=async(ids:string[])=>{
+      const id=randomUUID();
+      await sql`update dispatch set status='entregado' where organization_id=${org} and conversation_id=${hilo} and status='en_vuelo'`;
+      await sql`insert into dispatch(id,organization_id,conversation_id,status,first_message_at,last_message_at,message_ids)
+        values(${id},${org},${hilo},'entregado',clock_timestamp(),clock_timestamp(),${JSON.stringify(ids)}::jsonb)`;
+      return id;
+    };
+    const preg="Para que no tengas que estar preguntando, ¿quieres que te avisemos por este WhatsApp cuando haya una respuesta sobre la viabilidad y el costo?";
+    const origen=await entrada("Quiero evaluar qué podemos hacer para mi negocio de comida.");
+    const q=await call(actor,{action:"consulta_interna",conversationId:hilo,mensajeOrigenId:origen,
+      proyecto:"Negocio de comida",tipo:"alcance",consulta:"Evaluar viabilidad y costo de la difusión del negocio."});
+    const otra=await call(actor,{action:"consulta_interna",conversationId:hilo,
+      mensajeOrigenId:await entrada("También quiero evaluar un asunto distinto de fotografía."),
+      proyecto:"Fotografía",tipo:"disponibilidad",consulta:"Evaluar la disponibilidad de fotografía de producto."});
+    const oferta={action:"decision_ofrecer",conversationId:hilo,dispatchId:await despacho([origen]),
+      consultaId:q.consultaId,operacion:"aviso_resolucion",pregunta:preg};
+    const decision=await call(actor,oferta);
+    await expect(call(actor,{...oferta,consultaId:otra.consultaId})).rejects.toMatchObject({code:"decision_ya_ofrecida"});
+    expect((await comercialLeer(actor,hilo)).decisiones).toEqual([]);
+    const salida=randomUUID(), job=randomUUID();
+    await sql`insert into message(id,organization_id,conversation_id,direction,text,status,scope_kind,ai_generated)
+      values(${salida},${org},${hilo},'out',${preg},'pending','commercial',true)`;
+    await sql`insert into zernio_whatsapp_outbox(id,organization_id,conversation_id,message_id,account_ref,
+      thread_ref,request_key,status,source_dispatch_id)
+      values(${job},${org},${hilo},${salida},'cuenta-ficticia','hilo-ficticio',${job},'retenido',${oferta.dispatchId})`;
+    const antes=await entrada("Sí, por favor. Muchas gracias.");
+    const responde={action:"decision_responder",conversationId:hilo,decisionId:decision.decisionId,
+      decision:"confirmar",evidencia:"Sí, por favor. Muchas gracias.",mensajeOrigenId:antes,dispatchId:await despacho([antes])};
+    await expect(call(actor,responde)).rejects.toMatchObject({code:"decision_no_vigente"});
+    await sql`update message set status='sent',wa_message_id='wamid-laboratorio' where id=${salida}`;
+    await sql`update zernio_whatsapp_outbox set status='completado',updated_at=clock_timestamp() where id=${job}`;
+    await expect(call(actor,responde)).rejects.toMatchObject({code:"decision_fuera_de_contexto"});
+    expect((await comercialLeer(actor,hilo)).decisiones).toEqual([expect.objectContaining({
+      decisionId:decision.decisionId,consultaId:q.consultaId,mensajePreguntaId:salida})]);
+    await expect(call(actor,{...responde,mensajeOrigenId:origen})).rejects.toMatchObject({code:"decision_sin_evidencia"});
+    const previo=await entrada("Eso merece que lo revise.");
+    const texto="Sí, por favor. Muchas gracias.";
+    const mensaje=await entrada(texto);
+    const grupo=await despacho([previo,mensaje]);
+    await expect(call(actor,{action:"consulta_seguimiento",conversationId:hilo,consultaId:q.consultaId,
+      mensajeOrigenId:mensaje})).rejects.toMatchObject({code:"seguimiento_no_acreditado"});
+    const aceptar={...responde,mensajeOrigenId:mensaje,dispatchId:grupo,requestKey:"permiso-contextual"};
+    await expect(call(actor,{...aceptar,decisionId:"otro-objeto"})).rejects.toMatchObject({code:"decision_no_vigente"});
+    const resultados=await Promise.all([call(actor,aceptar),call(actor,aceptar)]);
+    expect(resultados).toEqual(resultados.map(()=>expect.objectContaining({
+      resultadoNegocio:"seguimiento_registrado",consultaId:q.consultaId,mensajePreguntaId:salida})));
+    expect(await sql`select id from comercial_evento where organization_id=${org} and action='consulta_seguimiento'
+      and data->>'decisionId'=${String(decision.decisionId)}`).toHaveLength(1);
+    expect((await comercialLeer(actor,hilo)).consultas).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:q.consultaId,seguimientoVigente:true}),
+      expect.objectContaining({id:otra.consultaId,seguimientoVigente:false}),
+    ]));
+    const retiro="Mejor déjame iniciar el contacto cuando lo necesite";
+    vi.stubEnv("ZERNIO_WHATSAPP_ENABLED","true");
+    vi.stubEnv("ZERNIO_NEA_AUTO_ENABLED","true");
+    await sql`insert into zernio_whatsapp_credentials(id,organization_id,account_ref,token_cipher,token_iv,token_tag,secret_cipher,secret_iv,secret_tag,enabled)
+      values('cred-decisiones',${org},'cuenta-sintetica','x','x','x','x','x','x',true)`;
+    try {
+      await call(owner,{action:"consulta_resolver",conversationId:hilo,consultaId:q.consultaId,
+        respuesta:"Podemos explorar un alcance acotado para la difusión."});
+      await prepararAvisosResolucion();
+      const [jobAviso]=await sql`select id,request_key from zernio_whatsapp_outbox where organization_id=${org}
+        and conversation_id=${hilo} and request_key like 'comercial-resolucion:%'`;
+      const mensajeRetiro=await entrada(retiro);
+      const despachoRetiro=await despacho([mensajeRetiro]);
+      await barrerEnviosWhatsAppZernio();
+      expect((await sql`select status,attempts from zernio_whatsapp_outbox where id=${jobAviso!.id}`)[0])
+        .toMatchObject({status:"pendiente",attempts:0});
+      expect(await call(actor,{action:"decision_revocar_aviso",conversationId:hilo,consultaId:q.consultaId,
+        mensajeOrigenId:mensajeRetiro,dispatchId:despachoRetiro,evidencia:retiro}))
+        .toMatchObject({resultadoNegocio:"seguimiento_revocado"});
+      await sql`update zernio_whatsapp_outbox set not_before=clock_timestamp()-interval '1 second' where id=${jobAviso!.id}`;
+      await Promise.all([barrerEnviosWhatsAppZernio(),barrerEnviosWhatsAppZernio()]);
+      expect((await sql`select j.status,m.error from zernio_whatsapp_outbox j join message m on m.id=j.message_id
+        where j.id=${jobAviso!.id}`)[0]).toMatchObject({status:"cancelado",error:"permiso_aviso_revocado"});
+      expect(vi.mocked(enviarTextoWhatsAppZernio).mock.calls.some(([envio])=>envio.idempotencyKey===jobAviso!.request_key)).toBe(false);
+    } finally {
+      await sql`delete from zernio_whatsapp_credentials where id='cred-decisiones'`;
+      vi.unstubAllEnvs();
+    }
+    const estado=await comercialLeer(actor,hilo);
+    expect(estado.consultas?.find(x=>x.id===q.consultaId)).toMatchObject({seguimientoSolicitado:true,seguimientoVigente:false});
+    expect(estado.cotizaciones).toHaveLength(0);
+    expect(estado.pedidos).toHaveLength(0);
+
+    const pedir=await entrada("Quiero cotizar un sitio para el otro local.");
+    const propuesta=await call(actor,{action:"preparar",conversationId:hilo,proyecto:"Sitio del otro local",
+      mensajeOrigenId:pedir,propuesta:{conceptos:[{productoId:"estandar",cantidad:1}]}});
+    const preguntaPausa="¿Dejamos la propuesta del sitio en pausa hasta que tengas el material?";
+    const despachoPausa=await despacho([pedir]);
+    const pausa=await call(actor,{action:"decision_ofrecer",conversationId:hilo,
+      dispatchId:despachoPausa,cotizacionId:propuesta.cotizacionId,version:1,operacion:"posponer_propuesta",pregunta:preguntaPausa});
+    const salidaPausa=randomUUID();
+    await sql`insert into message(id,organization_id,conversation_id,direction,text,status,scope_kind,ai_generated)
+      values(${salidaPausa},${org},${hilo},'out',${preguntaPausa},'sent','commercial',true)`;
+    await sql`insert into zernio_whatsapp_outbox(id,organization_id,conversation_id,message_id,account_ref,
+      thread_ref,request_key,status,source_dispatch_id,updated_at)
+      values(${salidaPausa},${org},${hilo},${salidaPausa},'cuenta-ficticia','hilo-ficticio',${salidaPausa},'completado',${despachoPausa},clock_timestamp())`;
+    const mismaFrase=await entrada(texto);
+    expect(await call(actor,{action:"decision_responder",conversationId:hilo,dispatchId:await despacho([mismaFrase]),
+      decisionId:pausa.decisionId,mensajeOrigenId:mismaFrase,decision:"confirmar",evidencia:texto})).toMatchObject({
+      resultadoNegocio:"propuesta_pospuesta",cotizacionId:propuesta.cotizacionId,version:1});
+    const historial=await comercialLeer(actor,hilo);
+    expect(historial.cotizaciones).toEqual([expect.objectContaining({folio:propuesta.folio,estado:"pospuesta"})]);
+    expect(historial.pedidos).toHaveLength(0);
+    expect(await sql`select id from comercial_evento where organization_id=${org} and action='consulta_seguimiento'
+      and data->>'conversationId'=${hilo}`).toHaveLength(1);
+  });
   it("LUK-AS02 pospone y retoma una propuesta sin sustituir folio ni versión",async()=>{
     const org=owner.organizationId, hilo="continuidad-lab", actor={...bot,conversationId:hilo};
     await sql`insert into contact(id,organization_id,wa_identity,name) values(${hilo},${org},${hilo},'Sintético')`;
@@ -890,6 +1009,25 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
           await sql`insert into contact(id,organization_id,wa_identity,name) values(${contact},${owner.organizationId},${contact},'Barbería sintética')`;
           await sql`insert into conversation(id,organization_id,contact_id,is_test) values(${conv},${owner.organizationId},${contact},false)`;
           let quote=null;
+          if(body.preguntaContextual && process.env.COMERCIAL_FOCAL==="dorados") {
+            const hilo=conv, actor={...bot,conversationId:hilo};
+            const origen=randomUUID(),dispatchId=randomUUID(),salida=randomUUID();
+            await sql`update conversation set channel='whatsapp',channel_thread_ref=${hilo},ai_enabled=true where id=${hilo}`;
+            await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind)
+              values(${origen},${owner.organizationId},${hilo},'in','Mi negocio de comida tiene $2,000 con flexibilidad. Quiero evaluar difusión.','commercial')`;
+            const q=await call(actor,{action:"consulta_interna",conversationId:hilo,mensajeOrigenId:origen,
+              proyecto:"Negocio de comida",tipo:"alcance",consulta:"Evaluar la viabilidad y costo de la difusión del negocio."});
+            await sql`insert into dispatch(id,organization_id,conversation_id,status,first_message_at,last_message_at,message_ids)
+              values(${dispatchId},${owner.organizationId},${hilo},'en_vuelo',clock_timestamp(),clock_timestamp(),${JSON.stringify([origen])}::jsonb)`;
+            if(body.ofertaContextual) await call(actor,{action:"decision_ofrecer",conversationId:hilo,
+              consultaId:q.consultaId,operacion:"aviso_resolucion",dispatchId,pregunta:body.preguntaContextual});
+            await sql`insert into message(id,organization_id,conversation_id,direction,text,status,scope_kind,ai_generated)
+              values(${salida},${owner.organizationId},${hilo},'out',${body.preguntaContextual},'sent','commercial',true)`;
+            await sql`insert into zernio_whatsapp_outbox(id,organization_id,conversation_id,message_id,account_ref,
+              thread_ref,request_key,status,source_dispatch_id,updated_at)
+              values(${salida},${owner.organizationId},${hilo},${salida},'cuenta-ficticia',${hilo},${salida},'completado',${dispatchId},clock_timestamp())`;
+            await sql`update dispatch set status='entregado' where id=${dispatchId}`;
+          }
           if(body.estado){
             const actor={...bot,conversationId:conv};const q=await call(actor,{action:'preparar',conversationId:conv,propuesta:{conceptos:[{productoId:body.proyecto==='web'?'web':'citas',cantidad:1}]}});
             quote=q.cotizacionId;const ref={conversationId:conv,cotizacionId:quote,version:1};
@@ -902,6 +1040,12 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
         if(req.url==='/fixture/message'){
           const body=JSON.parse(raw),id=randomUUID();if(!String(body.conversationId).startsWith('real-model-'))throw Error('Fuera de fixture');
           await sql`insert into message(id,organization_id,conversation_id,direction,text) values(${id},${owner.organizationId},${body.conversationId},${body.direction},${body.text})`;
+          if(body.turnoContextual && body.direction==='in' && process.env.COMERCIAL_FOCAL==="dorados") {
+            await sql`update dispatch set status='entregado' where organization_id=${owner.organizationId}
+              and conversation_id=${body.conversationId} and status='en_vuelo'`;
+            await sql`insert into dispatch(id,organization_id,conversation_id,status,first_message_at,last_message_at,message_ids)
+              values(${id},${owner.organizationId},${body.conversationId},'entregado',clock_timestamp(),clock_timestamp(),${JSON.stringify([id])}::jsonb)`;
+          }
           res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({id}));return;
         }
         const headers={'x-api-key':process.env.BOT_API_KEY!,'content-type':'application/json'};

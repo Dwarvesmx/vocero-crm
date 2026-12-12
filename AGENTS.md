@@ -10,6 +10,8 @@ de skills, scripts ni plugins de ningún asistente.
 
 ## Principios inviolables
 
+- La IA interpreta el lenguaje. Vocero acredita decisiones con contexto, evidencia original, referencias, vigencia, facultades y estados. Los controles deterministas protegen el negocio. No añadir listas de afirmaciones para sustituir la comprensión.
+
 - **Una instancia = un negocio.** Self-hosted; aun así, toda tabla de dominio lleva `organization_id` y toda consulta pasa por `scoped()`.
 - **Solo WhatsApp Cloud API oficial.** Nada de Baileys ni sesiones web. Todo tráfico a Meta pasa por `src/lib/meta/client.ts`.
 - **Secretos cifrados en reposo** (AES-256-GCM, `src/lib/crypto/`); jamás al cliente ni a logs. Los tokens de WhatsApp y del proveedor de IA solo enseñan sus últimos 4.

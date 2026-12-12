@@ -19,6 +19,7 @@ import { guardarMemoria, leerEcp } from "./ecp";
 import { estadoConsulta, leerConsultas } from "./consultas";
 import { requiereVersionAlRetomar, verificarContinuidad } from "./continuidad";
 import { revocacionPosterior } from "./revocacion";
+import { leerDecisiones, ofrecerDecision, responderDecision, revocarDecision } from "./decisiones";
 import { publish } from "@/server/events/bus";
 import { canConfigure } from "@/lib/auth/roles";
 
@@ -43,7 +44,7 @@ function objetoEquivalente(a:string,b:string,entrada:string) {
 }
 async function contexto(sql: TransactionSql, actor: Actor, conversationId: string) {
   if (!actor.userId && (actor.role !== "bot" || actor.conversationId !== conversationId)) throw new ComercialError("sin_permiso",403);
-  const [c] = await sql`select c.id,c.contact_id,c.channel,p.name as contacto_nombre from conversation c join contact p on p.id=c.contact_id and p.organization_id=c.organization_id
+  const [c] = await sql`select c.id,c.contact_id,c.channel,c.channel_thread_ref,p.name as contacto_nombre from conversation c join contact p on p.id=c.contact_id and p.organization_id=c.organization_id
     where c.organization_id=${actor.organizationId} and c.id=${conversationId} and c.is_test=false
       and not exists(select 1 from demo_session s where s.organization_id=c.organization_id and s.conversation_id=c.id and s.kind='external' and s.state='active')`;
   if (!c) throw new ComercialError("conversacion_no_disponible",404);
@@ -78,6 +79,19 @@ async function estadoCotizacion(sql:TransactionSql,org:string,q:Record<string,un
     folio:await folioVisible(sql,org,String(q.conversation_id),String(q.id)),
     consentimiento:await consentimiento(sql,org,String(q.id),Number(q.version)),
     aviso:await estadoAviso(sql,org,String(q.id),Number(q.version))};
+}
+
+async function cambiarContinuidad(sql:TransactionSql,org:string,q:Record<string,unknown>,snapshot:Snapshot,posponer:boolean) {
+  if (posponer ? !["pendiente","aprobada"].includes(String(q.estado)) : q.estado!=="pospuesta")
+    throw new ComercialError("estado_invalido");
+  const requiereNuevaVersion=!posponer && requiereVersionAlRetomar(snapshot,await catalogo(sql,org));
+  const estado=posponer ? "pospuesta" : "pendiente";
+  const cotizacionId=String(q.id);
+  await sql`update comercial_cotizacion set estado=${estado},aprobada_version=null
+    where organization_id=${org} and id=${cotizacionId}`;
+  return {cotizacionId,version:Number(q.version),estado,requiereNuevaVersion,estadoAnterior:q.estado,
+    resultadoNegocio:posponer?"propuesta_pospuesta":"propuesta_retomada",
+    folio:await folioVisible(sql,org,String(q.conversation_id),cotizacionId)};
 }
 
 function permisoAvisoConsulta(texto: string): boolean {
@@ -130,8 +144,10 @@ function acreditaAvisoResolucion(texto:string, consulta:string, evidencia:Eviden
 async function guardarPermisoAvisoConsulta(
   sql: TransactionSql, organizationId: string, actor: string,
   conversationId: string, consultaId: string, mensajeOrigenId: string, evidencia?:EvidenciaAvisoResolucion,
+  contextoDecision?:{decisionId:string;mensajePreguntaId:string},
 ) {
-  const datos={conversationId,consultaId,mensajeOrigenId,...(evidencia && {avisoResolucion:evidencia})};
+  const datos={conversationId,consultaId,mensajeOrigenId,...(evidencia && {avisoResolucion:evidencia}),
+    ...(contextoDecision && {...contextoDecision,canal:"whatsapp",operacion:"aviso_resolucion"})};
   await sql`insert into comercial_evento(id,organization_id,actor,action,data)
     select ${randomUUID()},${organizationId},${actor},'consulta_seguimiento',${JSON.stringify(datos)}::text::jsonb
     where not exists(select 1 from comercial_evento where organization_id=${organizationId}
@@ -317,6 +333,9 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
       ? await leerConsultas(sql,actor.organizationId,conversationId) : [];
     const consultaActiva=!actor.userId && activa?.action==='consulta_interna'
       ? consultas.find(c=>c.id===activa.id) : undefined;
+    const decisionesContextuales = conversacion?.channel==="whatsapp" && Boolean(conversacion.channel_thread_ref);
+    const decisiones = decisionesContextuales && !actor.userId && conversationId && contactoBot && !cotizacionId
+      ? await leerDecisiones(sql,{org:actor.organizationId,hilo:conversationId,contacto:contactoBot}) : [];
     const ecp=contactoBot && conversationId && conversacion && !cotizacionId
       ? await leerEcp(sql,actor.organizationId,contactoBot,conversationId,typeof conversacion.contacto_nombre==='string'?conversacion.contacto_nombre:null)
       : undefined;
@@ -334,7 +353,7 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
         ...(estado!=='en_revision' && respuesta && {respuesta})
       }))}),
       ...(!actor.userId && { modalidadesComerciales: true, seguimientoConsultas: true, evidenciaAvisoResolucion: true,
-        compararAlternativas: true, continuidadPropuestas: true }),
+        compararAlternativas: true, continuidadPropuestas: true, decisionesContextuales, decisiones }),
       ...(clipDisponible && { clipDisponible: true }), ...(general && { cobrosGenerales: true }),
       negociacionActiva, nuevoProyectoPendiente:Boolean(proyectoNuevo || activa?.action === 'consulta_interna'), pedidos: actor.userId ? pedidos : pedidos.map(p => ({ id:p.id,cotizacion_id:p.cotizacion_id,version:p.version,estado:p.estado,enlace:p.enlace,...(p.opcionesPago && { opcionesPago:p.opcionesPago }) })), eventos, versiones,
       ...(actor.userId && { verificacion }) };
@@ -347,7 +366,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
   if (cmd.action === "clip_enlace" || cmd.action === "clip_enlace_automatico" || cmd.action === "clip_estado") return ejecutarClip(actor, cmd);
   if (cmd.action === 'solicitar_aprobacion' && cmd.eventoDiagnosticoId) exigirAdmin(actor);
   if (actor.userId) exigirAdmin(actor);
-  else if (!["comparar_alternativas","preparar","memoria","consulta_interna","consulta_seguimiento","continuidad_propuesta","solicitar_aprobacion","aceptar","contratar","spei_comprobante"].includes(cmd.action) ||
+  else if (!["comparar_alternativas","preparar","memoria","consulta_interna","consulta_seguimiento","continuidad_propuesta","solicitar_aprobacion","aceptar","contratar","spei_comprobante","decision_ofrecer","decision_responder","decision_revocar_aviso"].includes(cmd.action) ||
     actor.role !== "bot" || (cmd.action === "preparar" &&
       (cmd.propuesta.promocion !== undefined || cmd.propuesta.importeUnico !== undefined || cmd.propuesta.importeMensual !== undefined || cmd.propuesta.condiciones !== undefined ||
         cmd.propuesta.pendientes?.some(p=>p.estado!=='pendiente'||p.unico!==null||p.mensual!==null)))) {
@@ -489,6 +508,47 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       if(!datos.length) return {resultadoNegocio:"sin_cambios",datos:0};
       result={resultadoNegocio:"memoria_actualizada",datos:datos.length,...(descartados ? {descartados} : {}),
         memoriaEvento:{...cmd,datos,contactoId:String(c.contact_id)}};
+    } else if (cmd.action === "decision_ofrecer" || cmd.action === "decision_responder" || cmd.action === "decision_revocar_aviso") {
+      if (actor.userId) throw new ComercialError("sin_permiso",403);
+      const c=await contexto(sql,actor,cmd.conversationId);
+      if(c.channel!=="whatsapp" || !c.channel_thread_ref) throw new ComercialError("canal_no_disponible",422);
+      const ambito={org:actor.organizationId,hilo:cmd.conversationId,contacto:String(c.contact_id)};
+      if(cmd.action==="decision_ofrecer") {
+        await ofrecerDecision(sql,ambito,cmd);
+        result={decisionId:randomUUID(),contactoId:ambito.contacto,resultadoNegocio:"pregunta_preparada"};
+      } else if(cmd.action==="decision_responder") {
+        const objeto=await responderDecision(sql,ambito,cmd);
+        const recibo = {decisionId:objeto.decisionId,mensajePreguntaId:objeto.mensajePreguntaId,operacion:objeto.operacion};
+        if(cmd.decision==="declinar") {
+          result={...recibo,resultadoNegocio:"decision_declina_gestion"};
+        } else if(objeto.operacion==="aviso_resolucion") {
+          await guardarPermisoAvisoConsulta(sql,ambito.org,who,ambito.hilo,objeto.consultaId,cmd.mensajeOrigenId,undefined,
+            {decisionId:objeto.decisionId,mensajePreguntaId:objeto.mensajePreguntaId});
+          await sql`update comercial_evento set data=data||'{"estadoAviso":"pendiente","motivoAviso":null}'::jsonb
+            where organization_id=${ambito.org} and action='consulta_resolver'
+              and data->>'consultaId'=${objeto.consultaId} and data->>'conversationId'=${ambito.hilo}
+              and data->>'estadoAviso'='bloqueado' and data->>'jobId' is null
+              and data->>'motivoAviso' in ('consentimiento_no_acreditado','permiso_aviso_revocado','ventana_cerrada_sin_plantilla')`;
+          result={...recibo,consultaId:objeto.consultaId,resultadoNegocio:"seguimiento_registrado"};
+        } else {
+          quoteId=String(objeto.cotizacionId);
+          const [q]=await sql`select q.*,v.snapshot from comercial_cotizacion q join comercial_version v
+            on v.organization_id=q.organization_id and v.cotizacion_id=q.id and v.version=q.version
+            where q.organization_id=${ambito.org} and q.conversation_id=${ambito.hilo} and q.contact_id=${ambito.contacto}
+              and q.id=${quoteId} and q.version=${Number(objeto.version)} for update of q`;
+          if(!q) throw new ComercialError("decision_no_vigente",422);
+          const posponer=objeto.operacion==="posponer_propuesta";
+          const cambio=await cambiarContinuidad(sql,ambito.org,q,q.snapshot as Snapshot,posponer);
+          const evento={...cambio,conversationId:ambito.hilo,operacion:posponer?"posponer":"retomar",
+            mensajeOrigenId:cmd.mensajeOrigenId,decisionId:objeto.decisionId,mensajePreguntaId:objeto.mensajePreguntaId};
+          await sql`insert into comercial_evento(id,organization_id,cotizacion_id,actor,action,data)
+            values(${randomUUID()},${ambito.org},${quoteId},${who},'continuidad_propuesta',${JSON.stringify(evento)}::jsonb)`;
+          result={...recibo,...cambio};
+        }
+      } else {
+        result={consultaId:cmd.consultaId,resultadoNegocio:"seguimiento_revocado"};
+        if(!await revocarDecision(sql,ambito,cmd)) return result;
+      }
     } else if (cmd.action === "consulta_seguimiento") {
       const solicitudes=await sql`select e.id,m.text,e.data->>'proyecto' as proyecto,e.data->>'consulta' as pregunta,
         exists(select 1 from comercial_evento s where s.organization_id=e.organization_id
@@ -722,15 +782,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
           if (!cambia || (posponer && q.estado==="pospuesta")) {
             return {...await estadoCotizacion(sql,actor.organizationId,q),resultadoNegocio:"sin_cambios"};
           }
-          if (posponer ? !["pendiente","aprobada"].includes(String(q.estado)) : q.estado!=="pospuesta")
-            throw new ComercialError("estado_invalido");
-          const requiereNuevaVersion=!posponer && requiereVersionAlRetomar(snapshot,await catalogo(sql,actor.organizationId));
-          const estado=posponer ? "pospuesta" : "pendiente";
-          await sql`update comercial_cotizacion set estado=${estado},aprobada_version=null
-            where organization_id=${actor.organizationId} and id=${quoteId}`;
-          result={cotizacionId:quoteId,version:cmd.version,estado,requiereNuevaVersion,estadoAnterior:q.estado,
-            resultadoNegocio:posponer?"propuesta_pospuesta":"propuesta_retomada",
-            folio:await folioVisible(sql,actor.organizationId,cmd.conversationId,quoteId)};
+          result=await cambiarContinuidad(sql,actor.organizationId,q,snapshot,posponer);
         } else if (cmd.action === "decidir") {
           exigirAdmin(actor);
           if (q.estado !== "pendiente") throw new ComercialError("estado_invalido");
@@ -1001,13 +1053,15 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       }
     }
     // Motivos de aprobación y referencias de evidencia permanecen internos.
-    const eventoId = cmd.action === "consulta_interna" ? String(result.consultaId) : randomUUID();
+    const eventoId = cmd.action === "consulta_interna" ? String(result.consultaId) :
+      cmd.action==="decision_ofrecer" ? String(result.decisionId) : randomUUID();
     if (diagnosticoAviso) Object.assign(result, { diagnosticoInc01:true, eventoId });
-    const datosEvento = cmd.action==="continuidad_propuesta" ? {...cmd,...result} :
+    const datosEvento = cmd.action==="continuidad_propuesta" || cmd.action==="decision_ofrecer" ||
+      cmd.action==="decision_responder" || cmd.action==="decision_revocar_aviso" ? {...cmd,...result} :
       cmd.action==='preparar'?{...cmd,versionCreada:result.version}:cmd.action==='consulta_interna'?{...cmd,contactoId:result.contactoId,estado:result.estado}:cmd.action==='consulta_resolver' && result.estado==='resuelta'?{...cmd,estado:"resuelta",estadoAviso:"pendiente"}:cmd.action==='memoria'?result.memoriaEvento:diagnosticoAviso?{...cmd,diagnosticoInc01:diagnosticoAviso}:cmd;
     await sql`insert into comercial_evento(id,organization_id,cotizacion_id,actor,action,data)
       values(${eventoId},${actor.organizationId},${quoteId},${who},${diagnosticoAviso?'diagnostico_consentimiento_inc01':cmd.action},${JSON.stringify(datosEvento)}::text::jsonb)`;
-    if(cmd.action==='consulta_interna') delete result.contactoId;
+    if(cmd.action==='consulta_interna' || cmd.action==='decision_ofrecer') delete result.contactoId;
     if(cmd.action==='memoria') delete result.memoriaEvento;
     await sql`insert into comercial_reintento(organization_id,actor,key,hash,result) values(${actor.organizationId},${who},${cmd.requestKey},${hash},${JSON.stringify(result)}::text::jsonb)`;
     return result;

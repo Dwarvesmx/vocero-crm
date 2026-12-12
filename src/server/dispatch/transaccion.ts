@@ -28,7 +28,10 @@ export async function finalizarConPendientes(fila: FilaDespacho, entregados: str
     )).for("update");
     if (!actual) return false;
     const pendientes = [...new Set(actual.messageIds ?? [])].filter((id) => !entregados.includes(id));
-    await tx.update(schema.dispatch).set({ status: "entregado", leasedUntil: null, lastError: null, updatedAt: new Date() })
+    await tx.update(schema.dispatch).set({ status: "entregado", leasedUntil: null, lastError: null, updatedAt: new Date(),
+      // Conserva solo los mensajes del sobre aceptado. Los que llegaron durante
+      // el POST se vinculan al siguiente despacho, no a una decisión anterior.
+      messageIds: [...new Set(entregados)] })
       .where(eq(schema.dispatch.id, fila.id));
     if (pendientes.length) await encolarEnTransaccion(tx, fila.organizationId, fila.conversationId, pendientes);
     return true;

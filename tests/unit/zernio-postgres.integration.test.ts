@@ -352,6 +352,8 @@ describe.skipIf(!habilitado)("PostgreSQL real aislado — WhatsApp Zernio", () =
       expect(recuperado!.id).toBe(jobs[0]!.id);
       expect(await finalizarConPendientes(jobs[0]!, [String(msg!.id)])).toBe(false);
       await finalizarConPendientes(recuperado!, [String(msg!.id)]);
+      const [aceptado] = await sql`select message_ids from dispatch where id=${recuperado!.id} and status='entregado'`;
+      expect(aceptado?.message_ids).toEqual([msg!.id]);
       const rows = await sql`select message_ids from dispatch where organization_id=${org} and status='pendiente'`;
       expect(rows).toHaveLength(1);
       expect(rows[0]!.message_ids).toHaveLength(3);

@@ -177,6 +177,12 @@ export async function procesarEnvioZernioReservado(job: Job) {
         .from(schema.zernioWhatsappOutbox).where(propietario(job)).limit(1);
       if (!vigente) return;
       const motivo = resolucion ? await motivoBloqueoResolucion(job) : await motivoBloqueoAviso(job.id);
+      if (motivo==="decision_entrante_pendiente") {
+        await db.update(schema.zernioWhatsappOutbox).set({status:"pendiente",leasedUntil:null,
+          attempts:Math.max(0,job.attempts-1),notBefore:new Date(Date.now()+10_000),updatedAt:new Date()})
+          .where(propietario(job));
+        return;
+      }
       if (motivo) {
         await cancelarSalida(job,motivo);
         return;

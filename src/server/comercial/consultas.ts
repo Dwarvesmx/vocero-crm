@@ -28,7 +28,7 @@ export async function leerConsultas(sql:TransactionSql,org:string,hilo?:string) 
       and m.id=s.data->>'mensajeOrigenId' and m.conversation_id=c.id and m.direction='in' and m.scope_kind='commercial'
       where s.organization_id=e.organization_id and s.action='consulta_seguimiento'
         and s.data->>'conversationId'=c.id and s.data->>'consultaId'=e.id
-        and not ${revocacionPosterior(sql)}) as "seguimientoVigente",
+        and not ${revocacionPosterior(sql,true)}) as "seguimientoVigente",
     exists(select 1 from comercial_evento v
       join comercial_cotizacion q on q.organization_id=v.organization_id and q.id=v.cotizacion_id
         and q.conversation_id=c.id and q.contact_id=p.id and q.aprobada_version=q.version
@@ -108,13 +108,32 @@ async function rutaResolucion(sql:TransactionSql,org:string,evento:string) {
           and m.conversation_id=c.id and m.direction='in' and m.scope_kind='commercial'
         where s.organization_id=r.organization_id and s.action='consulta_seguimiento'
           and s.data->>'consultaId'=q.id and s.data->>'conversationId'=c.id
-          and not ${revocacionPosterior(sql)})
+          and not ${revocacionPosterior(sql,true)})
         then case when exists(select 1 from comercial_evento s
           where s.organization_id=r.organization_id and s.action='consulta_seguimiento'
             and s.data->>'consultaId'=q.id and s.data->>'conversationId'=c.id)
           then 'permiso_aviso_revocado' else 'consentimiento_no_acreditado' end
       when c.last_inbound_at is null or c.last_inbound_at<=clock_timestamp()-interval '24 hours'
         or c.last_inbound_at>clock_timestamp() then 'ventana_cerrada_sin_plantilla'
+      when exists(select 1 from comercial_evento s
+        join message m on m.organization_id=s.organization_id and m.conversation_id=c.id and m.id=s.data->>'mensajeOrigenId'
+        join message nuevo on nuevo.organization_id=m.organization_id and nuevo.conversation_id=m.conversation_id
+          and nuevo.direction='in' and nuevo.scope_kind='commercial' and nuevo.created_at>m.created_at
+        where s.organization_id=r.organization_id and s.action='consulta_seguimiento'
+          and s.data->>'consultaId'=q.id and s.data ? 'decisionId'
+          and not ${revocacionPosterior(sql,true)}
+          and not exists(select 1 from comercial_evento mas_reciente join message permiso
+            on permiso.organization_id=mas_reciente.organization_id and permiso.id=mas_reciente.data->>'mensajeOrigenId'
+            and permiso.conversation_id=m.conversation_id and permiso.direction='in' and permiso.scope_kind='commercial'
+            where mas_reciente.organization_id=s.organization_id and mas_reciente.action='consulta_seguimiento'
+              and mas_reciente.data->>'consultaId'=q.id and permiso.created_at>m.created_at)
+          and not exists(select 1 from dispatch d join zernio_whatsapp_outbox respuesta
+            on respuesta.organization_id=d.organization_id and respuesta.conversation_id=d.conversation_id
+            and respuesta.source_dispatch_id=d.id and respuesta.status='completado'
+            where d.organization_id=nuevo.organization_id
+            and d.conversation_id=nuevo.conversation_id and d.scope_kind='commercial'
+            and d.status='entregado' and d.message_ids ? nuevo.id))
+        then 'decision_entrante_pendiente'
       when exists(select 1 from message m where m.organization_id=c.organization_id and m.conversation_id=c.id
         and m.direction='out' and m.scope_kind='commercial' and m.ai_generated and m.status in ('sent','delivered','read')
         and m.created_at>=r.created_at
@@ -145,6 +164,7 @@ export async function prepararAvisosResolucion() {
       order by r.created_at limit 20 for update of r skip locked`;
     for (const evento of eventos) {
       const ruta=await rutaResolucion(sql,evento.organization_id,evento.id);
+      if (ruta?.motivo==="decision_entrante_pendiente") continue;
       if (!ruta || ruta.motivo) {
         await sql`update comercial_evento set data=data||${JSON.stringify({
           estadoAviso:"bloqueado",motivoAviso:ruta?.motivo??"resolucion_no_vigente",

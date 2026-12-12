@@ -36,5 +36,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ ruta: s
     intento: req.headers.get("x-llm-attempt"),
   });
   if (!r.ok) return apiError(r.status, r.code, r.message);
-  return new Response(r.cuerpo, { status: r.status, headers: { "Content-Type": r.contentType } });
+  const headers=new Headers({"Content-Type":r.contentType});
+  if(r.retryAfter) headers.set("Retry-After",r.retryAfter);
+  return new Response(r.cuerpo,{status:r.status,headers});
 }

@@ -106,6 +106,22 @@ describe("/api/bot/llm — el reenvío", () => {
     expect(marcarEstadoPorRespuesta).toHaveBeenCalledWith("org_1", 401, '{"error":"bad key"}');
   });
 
+  it("distingue límite temporal de crédito y permite un nuevo turno tras el reinicio", async () => {
+    const configurado=PROVEEDOR("org");
+    if(!configurado.ok) throw new Error("Fixture de proveedor inactivo");
+    resolveAiProvider.mockResolvedValue({...configurado,provider:{...configurado.provider,baseUrl:"https://openrouter.ai/api/v1"}});
+    const enviar=(limit_source:string)=>new Response(JSON.stringify({error:{metadata:{limit_source}}}),{status:402});
+    fetchMock.mockResolvedValueOnce(enviar("openrouter_in_flight_budget"))
+      .mockResolvedValueOnce(enviar("openrouter_key_limit"))
+      .mockResolvedValueOnce(new Response("{}",{status:200}))
+      .mockResolvedValueOnce(enviar("openrouter_credits"));
+    for(const esperado of [402,402,200])
+      expect((await peticion({authorization:`Bearer ${LLAVE_BOT}`})).status).toBe(esperado);
+    expect(marcarEstadoPorRespuesta).not.toHaveBeenCalled();
+    expect((await peticion({authorization:`Bearer ${LLAVE_BOT}`})).status).toBe(402);
+    expect(marcarEstadoPorRespuesta).toHaveBeenCalledWith("org_1",402,"credito_cuenta");
+  });
+
   it("con el respaldo del entorno no hay fila que pausar", async () => {
     resolveAiProvider.mockResolvedValue(PROVEEDOR("env"));
     fetchMock.mockResolvedValue(new Response("{}", { status: 402 }));

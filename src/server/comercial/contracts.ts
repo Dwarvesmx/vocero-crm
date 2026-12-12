@@ -43,10 +43,12 @@ export const pendienteSchema = z.object({descripcion:texto,solicitud:texto,
   if(p.estado!=='cotizado' && (p.unico!==null || p.mensual!==null)) ctx.addIssue({code:'custom',message:'Solo un concepto cotizado lleva precio'});
   if(['incluido','rechazado'].includes(p.estado) && !p.condiciones) ctx.addIssue({code:'custom',message:'Documenta la resolución'});
 });
+const lineaComercialSchema = z.object({ productoId: id, cantidad: z.number().int().min(1).max(1000),
+  baseId: id.optional(), cobertura: z.enum(["adicional", "superior", "renovacion"]).optional(), inicioMes: z.number().int().min(1).max(1200).optional(),
+  modalidad: z.enum(modalidadesComerciales).optional() }).strict();
+
 export const propuestaSchema = z.object({
-  conceptos: z.array(z.object({ productoId: id, cantidad: z.number().int().min(1).max(1000),
-    baseId: id.optional(), cobertura: z.enum(["adicional", "superior", "renovacion"]).optional(), inicioMes: z.number().int().min(1).max(1200).optional(),
-    modalidad: z.enum(modalidadesComerciales).optional() }).strict()).max(40),
+  conceptos: z.array(lineaComercialSchema).max(40),
   condiciones: texto.optional(), especial: texto.optional(),
   pendientes:z.array(pendienteSchema).max(40).optional(),
   promocion:z.object({nombre:texto,descuento:dinero,condiciones:texto.optional()}).strict().optional(),
@@ -62,6 +64,10 @@ export const clasesEcp = ["hecho_cliente","interpretacion","intencion","por_conf
 const datoEcp = z.object({campo:z.enum(camposEcp),clase:z.enum(clasesEcp),
   valor:z.string().trim().min(2).max(160), evidencia:z.string().trim().min(2).max(200),
   proyecto:z.string().trim().min(3).max(80).optional()}).strict();
+const evidenciaAvisoResolucionSchema=z.object({
+  canal:z.literal("whatsapp"), asunto:z.string().trim().min(5).max(240),
+  autorizacion:z.string().trim().min(8).max(240),
+}).strict();
 export const tiposConsulta = ["disponibilidad","precio","alcance","alternativas","descuento","facilidades","condiciones"] as const;
 export const comandoSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("sembrar"), requestKey: id }).strict(),
@@ -69,15 +75,21 @@ export const comandoSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("catalogo"), requestKey: id, producto: productoSchema }).strict(),
   z.object({ action: z.literal("ficha_borrador"), requestKey: id, producto: productoSchema.required({ficha:true}) }).strict(),
   z.object({ action: z.literal("ficha_publicar"), requestKey: id, productoId: id, revision: z.number().int().positive() }).strict(),
+  z.object({action:z.literal("comparar_alternativas"),requestKey:id,conversationId:id,
+    alternativas:z.array(z.object({conceptos:z.array(lineaComercialSchema).min(1).max(12)}).strict()).min(1).max(3)}).strict(),
   z.object({ action: z.literal("preparar"), requestKey: id, conversationId: id, propuesta: propuestaSchema, mensajeOrigenId: id.optional(), cotizacionId: id.optional(), consultaId:id.optional(), nuevaNegociacion: z.boolean().optional(), actualizarAlcance: z.boolean().optional(), version:z.number().int().positive().optional(), proyecto: z.string().trim().min(3).max(120).optional() }).strict(),
   z.object({ action: z.literal("memoria"), requestKey:id, conversationId:id, mensajeOrigenId:id,
     datos:z.array(datoEcp).min(1).max(4) }).strict(),
-  z.object({ action: z.literal("consulta_interna"), consultaId: id.optional(), requestKey: id, conversationId: id, mensajeOrigenId: id, proyecto: z.string().trim().min(3).max(120), tipo: z.enum(tiposConsulta), consulta: z.string().trim().min(3).max(600) }).strict(),
-  z.object({ action: z.literal("consulta_seguimiento"), requestKey: id, conversationId: id, consultaId: id, mensajeOrigenId: id }).strict(),
+  z.object({ action: z.literal("consulta_interna"), consultaId: id.optional(),
+    avisoResolucion: evidenciaAvisoResolucionSchema.optional(), asuntoConsulta:z.string().trim().min(5).max(240).optional(), requestKey: id, conversationId: id, mensajeOrigenId: id, proyecto: z.string().trim().min(3).max(120), tipo: z.enum(tiposConsulta), consulta: z.string().trim().min(3).max(600) }).strict(),
+  z.object({ action: z.literal("consulta_seguimiento"), requestKey: id, conversationId: id, consultaId: id, mensajeOrigenId: id, avisoResolucion:evidenciaAvisoResolucionSchema.optional() }).strict(),
   z.object({ action: z.literal("consulta_resolver"), requestKey: id, conversationId: id, consultaId: id,
     estado:z.enum(["en_revision","requiere_informacion","resuelta"]).optional(),
     revision:z.number().int().nonnegative().optional(), respuesta: z.string().trim().min(3).max(RESOLUCION_CONSULTA_MAX).optional() }).strict(),
   z.object({ action: z.literal("revisar"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), propuesta: propuestaSchema }).strict(),
+  z.object({ action: z.literal("continuidad_propuesta"), operacion: z.enum(["posponer","retomar"]), requestKey: id,
+    conversationId:id, cotizacionId:id, version:z.number().int().positive(),
+    mensajeOrigenId:id, evidencia:z.string().trim().min(3).max(300) }).strict(),
   z.object({ action: z.literal("decidir"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), decision: z.enum(["aprobar", "rechazar"]), motivo: texto }).strict(),
   z.object({ action: z.literal("solicitar_aprobacion"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), mensajeAvisoId: id.optional(), eventoDiagnosticoId: id.optional() }).strict(),
   z.object({ action: z.literal("aceptar"), requestKey: id, conversationId: id, cotizacionId: id, version: z.number().int().positive(), mensajeId: id, dispatchId: id.optional() }).strict(),

@@ -161,6 +161,6 @@ export function mensajeDeEstado(estado: EstadoIa): string | null {
     case "token_invalido":
       return "Tu agente está pausado: el proveedor rechazó tu llave. Revísala en Ajustes → IA.";
     case "sin_saldo":
-      return "Tu agente está pausado: tu cuenta del proveedor de IA se quedó sin saldo. Recárgala y pulsa «Probar conexión» en Ajustes → IA.";
+      return "Tu agente está pausado por crédito o límite del proveedor de IA. Revisa el motivo y pulsa «Probar conexión» en Ajustes → IA.";
   }
 }

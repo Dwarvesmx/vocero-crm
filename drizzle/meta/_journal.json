@@ -344,6 +344,13 @@
       "when": 1795910400000,
       "tag": "0048_comercial_fichas",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1797000000000,
+      "tag": "0049_comercial_posposicion",
+      "breakpoints": true
     }
   ]
 }

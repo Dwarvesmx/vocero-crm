@@ -12,11 +12,12 @@ export type ConsultaComercial = {
   id:string;conversationId:string;cliente:string|null;proyecto:string;tipo:string;consulta:string;
   presupuesto:string|null;estado:keyof typeof estados;revision:number;responsable:string|null;
   creadaEn:string;actualizadaEn:string|null;respuesta:string|null;mensajeSalidaId:string|null;precioAutorizado:boolean;
-  ampliaciones?:string[];seguimientoSolicitado?:boolean;estadoAviso?:string|null;motivoAviso?:string|null;
+  ampliaciones?:string[];seguimientoSolicitado?:boolean;seguimientoVigente?:boolean;estadoAviso?:string|null;motivoAviso?:string|null;
 };
 
 const motivosAviso: Record<string,string> = {
   consentimiento_no_acreditado:"Falta autorización del cliente para el aviso",
+  permiso_aviso_revocado:"El cliente retiró su autorización de aviso",
   ventana_cerrada_sin_plantilla:"Ventana de WhatsApp cerrada y sin plantilla de resolución autorizada",
   atencion_humana:"La conversación está en atención humana",
   canal_no_disponible:"Canal de WhatsApp no disponible",
@@ -54,7 +55,8 @@ function Consulta({consulta:c,busy,enviar,timezone}:{
       {c.ampliaciones.map((texto,i)=><li key={i}>Ampliación · {texto}</li>)}
     </ul>}
     <p className="text-sm text-muted-foreground">{c.seguimientoSolicitado
-      ? "Solicitud de aviso registrada. El permiso se vuelve a comprobar al despachar."
+      ? c.seguimientoVigente===false ? "Solicitud registrada. El permiso ya no está vigente."
+        : "Solicitud de aviso registrada. El permiso se vuelve a comprobar al despachar."
       : "Sin solicitud de aviso registrada."}</p>
     {c.presupuesto&&<p className="text-sm">Presupuesto declarado · {c.presupuesto}</p>}
     {c.precioAutorizado&&<p className="text-sm font-medium">Precio autorizado en la cotización vinculada</p>}
@@ -89,8 +91,17 @@ function Consulta({consulta:c,busy,enviar,timezone}:{
 export function ConsultasComerciales({consultas,busy,enviar,timezone}:{
   consultas:ConsultaComercial[];busy:boolean;timezone:string;enviar:(cmd:Record<string,unknown>)=>Promise<boolean>;
 }) {
+  const [soloPendientes,setSoloPendientes]=useState(false);
+  const requiereAccion=(c:ConsultaComercial)=>c.estado==="pendiente" || c.estado==="en_revision" ||
+    (c.seguimientoSolicitado && ["bloqueado","fallido","incierto","failed"].includes(c.estadoAviso??""));
+  const pendientes=consultas.filter(requiereAccion);
+  const visibles=soloPendientes?pendientes:[...pendientes,...consultas.filter(c=>!requiereAccion(c))];
   return <section aria-label="Consultas internas" className="space-y-3">
-    {consultas.length ? consultas.map(c=><Consulta key={c.id} consulta={c} timezone={timezone} busy={busy} enviar={enviar}/>) :
-      <p className="text-sm text-muted-foreground">Aún no hay consultas internas.</p>}
+    {consultas.length>0&&<label className="flex items-center gap-2 text-sm">
+      <input type="checkbox" checked={soloPendientes} onChange={e=>setSoloPendientes(e.target.checked)} />
+      Solo consultas que requieren acción ({pendientes.length})
+    </label>}
+    {visibles.length ? visibles.map(c=><Consulta key={c.id} consulta={c} timezone={timezone} busy={busy} enviar={enviar}/>) :
+      <p className="text-sm text-muted-foreground">{soloPendientes?"Aún no hay consultas que requieran acción.":"Aún no hay consultas internas."}</p>}
   </section>;
 }

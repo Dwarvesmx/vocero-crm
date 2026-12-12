@@ -30,7 +30,7 @@ export const comercialCotizacion = pgTable("comercial_cotizacion", {
   aprobadaVersion: integer("aprobada_version"), acceptedMessageId: text("accepted_message_id").references(() => message.id, { onDelete: "restrict" }),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 }, t => [unique().on(t.organizationId,t.id), index("comercial_cotizacion_org_idx").on(t.organizationId,t.conversationId),
-  check("comercial_cotizacion_estado_ck",sql`${t.estado} in ('pendiente','aprobada','rechazada','aceptada')`)]);
+  check("comercial_cotizacion_estado_ck",sql`${t.estado} in ('pendiente','aprobada','rechazada','aceptada','pospuesta')`)]);
 export const comercialVersion = pgTable("comercial_version", {
   id: text("id").primaryKey(), organizationId: comercialOrg(), cotizacionId: text("cotizacion_id").notNull(),
   version: integer("version").notNull(), snapshot: jsonb("snapshot").notNull(),

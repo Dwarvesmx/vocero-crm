@@ -17,6 +17,7 @@ import { prepararAvisosComerciales, motivoBloqueoAviso } from "@/server/comercia
 import { prepararAvisosResolucion, motivoBloqueoResolucion } from "@/server/comercial/consultas";
 import { applyStatusUpdate } from "@/server/inbox/status";
 import { subscribe } from "@/server/events/bus";
+import { MetaApiError } from "@/lib/meta/client";
 
 describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL descartable",()=>{
   const owner: Actor = {organizationId:"comercial-test",userId:"owner",role:"owner"};
@@ -48,6 +49,133 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     await call(owner,{action:"catalogo",producto:{...producto,id:"extra",tipo:"extra",unico:29000,compatibles:["estandar"]}});
   });
   afterAll(async()=>{await sql?.end();});
+  it("LUK-AS02 pospone y retoma una propuesta sin sustituir folio ni versión",async()=>{
+    const org=owner.organizationId, hilo="continuidad-lab", actor={...bot,conversationId:hilo};
+    await sql`insert into contact(id,organization_id,wa_identity,name) values(${hilo},${org},${hilo},'Sintético')`;
+    await sql`insert into conversation(id,organization_id,contact_id,is_test) values(${hilo},${org},${hilo},false)`;
+    const entrada=async(text:string)=>{
+      const id=randomUUID();
+      await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind)
+        values(${id},${org},${hilo},'in',${text},'commercial')`;
+      return id;
+    };
+    await call(owner,{action:"catalogo",producto:{...producto,id:"continuidad"}});
+    const propuesta={conceptos:[{productoId:"continuidad",cantidad:1}]};
+    const q=await call(actor,{action:"preparar",conversationId:hilo,proyecto:"Sitio de Bruma",
+      mensajeOrigenId:await entrada("Quiero cotizar el sitio de Bruma"),propuesta});
+    const base={conversationId:hilo,cotizacionId:q.cotizacionId,version:1};
+    const evidencia="Dejemos la web de Bruma para el mes que entra";
+    const pausa={...base,action:"continuidad_propuesta",operacion:"posponer",evidencia,mensajeOrigenId:await entrada(evidencia)};
+    await expect(call(actor,{...pausa,evidencia:"Frase que nadie dijo"})).rejects.toMatchObject({code:"decision_sin_evidencia"});
+    await expect(call(actor,{...pausa,version:2})).rejects.toMatchObject({code:"version_desactualizada"});
+    const respuestas=await Promise.all([call(actor,pausa),call(actor,pausa)]);
+    expect(respuestas.map(x=>x.resultadoNegocio).sort()).toEqual(["propuesta_pospuesta","sin_cambios"]);
+    expect(await comercialLeer(actor,hilo)).toMatchObject({negociacionActiva:null,
+      cotizaciones:[expect.objectContaining({folio:q.folio,version:1,estado:"pospuesta"})]});
+    await expect(call(owner,{...base,action:"decidir",decision:"aprobar",motivo:"No se puede aprobar en pausa"})).rejects.toMatchObject({code:"estado_invalido"});
+    await expect(call(owner,{...base,action:"revisar",propuesta})).rejects.toMatchObject({code:"propuesta_pospuesta"});
+    const seguir="Ahora sí quiero retomar el sitio de Bruma";
+    const retomar={...pausa,operacion:"retomar",evidencia:seguir,mensajeOrigenId:await entrada(seguir)};
+    expect(await call(actor,retomar)).toMatchObject({resultadoNegocio:"propuesta_retomada",estado:"pendiente",
+      version:1,folio:q.folio,requiereNuevaVersion:false});
+    await expect(call(actor,pausa)).rejects.toMatchObject({code:"decision_comercial_desactualizada"});
+    const segundaPausa="Mejor lo retomamos más adelante";
+    await call(actor,{...pausa,evidencia:segundaPausa,mensajeOrigenId:await entrada(segundaPausa)});
+    await call(owner,{action:"catalogo",producto:{...producto,id:"continuidad",unico:189900}});
+    expect(await call(actor,{...retomar,mensajeOrigenId:await entrada(seguir)})).toMatchObject({
+      resultadoNegocio:"propuesta_retomada",requiereNuevaVersion:true,version:1,folio:q.folio});
+    await expect(call(owner,{...base,action:"decidir",decision:"aprobar",motivo:"Comprobación de revisión de tarifa"})).rejects.toMatchObject({code:"requiere_nueva_version"});
+    const gestion=await comercialLeer(owner,hilo);
+    expect(gestion.pedidos).toHaveLength(0);
+    expect(await sql`select version from comercial_version where cotizacion_id=${String(q.cotizacionId)}`).toEqual([{version:1}]);
+    expect(await sql`select id from zernio_whatsapp_outbox where conversation_id=${hilo}`).toHaveLength(0);
+    expect(await sql`select id from comercial_evento where cotizacion_id=${String(q.cotizacionId)} and action='aviso_aprobacion'`).toHaveLength(0);
+  });
+  it("LUK-AS02 revoca avisos pendientes y reintentos sin borrar el envío aceptado",async()=>{
+    const org=owner.organizationId;
+    vi.stubEnv("ZERNIO_WHATSAPP_ENABLED","true");
+    vi.stubEnv("ZERNIO_NEA_AUTO_ENABLED","true");
+    await sql`insert into zernio_whatsapp_credentials(id,organization_id,account_ref,token_cipher,token_iv,token_tag,secret_cipher,secret_iv,secret_tag,enabled)
+      values('cred-revocacion',${org},'cuenta-sintetica','x','x','x','x','x','x',true)`;
+    const casos = ["pendiente","reintento","enviado"] as const;
+    try {
+      const jobs = new Map<string,string>();
+      let avisoCotizacion:string|undefined;
+      for (const caso of casos) {
+        const hilo="revoca-"+caso, actor={...bot,conversationId:hilo};
+        await sql`insert into contact(id,organization_id,wa_identity,name) values(${hilo},${org},${hilo},'Sintético')`;
+        await sql`insert into conversation(id,organization_id,contact_id,is_test,channel,channel_thread_ref,last_inbound_at,ai_enabled)
+          values(${hilo},${org},${hilo},false,'whatsapp',${hilo},clock_timestamp(),true)`;
+        const mensajeOrigenId=randomUUID(), permisoId=randomUUID();
+        await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind)
+          values(${mensajeOrigenId},${org},${hilo},'in',
+            'Quiero evaluar difusión.','commercial')`;
+        const consulta = await call(actor,{action:"consulta_interna",conversationId:hilo,mensajeOrigenId,
+          proyecto:"Difusión",tipo:"alcance",consulta:"Evaluar difusión con alcance personalizado."});
+        await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind)
+          values(${permisoId},${org},${hilo},'in','Sí, avísame por WhatsApp cuando tengan respuesta sobre difusión.','commercial')`;
+        await call(actor,{action:"consulta_seguimiento",conversationId:hilo,mensajeOrigenId:permisoId,consultaId:consulta.consultaId});
+        await call(owner,{action:"consulta_resolver",conversationId:hilo,consultaId:consulta.consultaId,
+          respuesta:"Podemos evaluar un alcance ajustado al objetivo."});
+        await Promise.all([prepararAvisosResolucion(),prepararAvisosResolucion()]);
+        const [job] = await sql`select id,request_key from zernio_whatsapp_outbox where organization_id=${org} and conversation_id=${hilo}`;
+        jobs.set(caso,job!.request_key);
+        if (caso==="pendiente") {
+          const origen=randomUUID();
+          await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind)
+            values(${origen},${org},${hilo},'in',
+              'Quiero cotizar un catálogo para 12 productos para un proyecto nuevo. También te autorizo expresamente a avisarme por este WhatsApp cuando la cotización esté aprobada.',
+              'commercial')`;
+          const q=await call(actor,{action:"preparar",conversationId:hilo,proyecto:"Catálogo",
+            mensajeOrigenId:origen,nuevaNegociacion:true,propuesta:{conceptos:[{productoId:"estandar",cantidad:1}],especial:"Catálogo sintético"}});
+          const ref={conversationId:hilo,cotizacionId:q.cotizacionId,version:1};
+          await call(actor,{action:"solicitar_aprobacion",...ref,mensajeAvisoId:origen});
+          await call(owner,{action:"decidir",...ref,decision:"aprobar",motivo:"Revisado en laboratorio"});
+          await prepararAvisosComerciales();
+          const [trabajo]=await sql`select request_key from zernio_whatsapp_outbox where organization_id=${org}
+            and conversation_id=${hilo} and request_key like 'comercial-aviso:%'`;
+          avisoCotizacion=trabajo!.request_key;
+        }
+        if (caso==="enviado") await barrerEnviosWhatsAppZernio();
+        if (caso==="reintento") {
+          vi.mocked(enviarTextoWhatsAppZernio).mockRejectedValueOnce(new MetaApiError("Límite sintético",{status:429}));
+          await barrerEnviosWhatsAppZernio();
+          expect((await sql`select status,attempts from zernio_whatsapp_outbox where id=${job!.id}`)[0])
+            .toMatchObject({status:"pendiente",attempts:1});
+          await sql`update zernio_whatsapp_outbox set not_before=clock_timestamp()-interval '1 second' where id=${job!.id}`;
+        }
+        await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind)
+          values(${randomUUID()},${org},${hilo},'in','No me estén mandando mensajes después, yo les aviso si me animo.','commercial')`;
+      }
+      await Promise.all([barrerEnviosWhatsAppZernio(),barrerEnviosWhatsAppZernio()]);
+      await barrerEnviosWhatsAppZernio();
+      for (const caso of casos) {
+        const filas=await sql`select j.status,j.attempts,m.error,m.wa_message_id from zernio_whatsapp_outbox j
+          join message m on m.organization_id=j.organization_id and m.id=j.message_id
+          where j.organization_id=${org} and j.request_key=${jobs.get(caso)!}`;
+        expect(filas).toHaveLength(1);
+        const aceptado=caso==="enviado";
+        expect(filas[0]).toMatchObject({status:aceptado?"completado":"cancelado",
+          error:aceptado?null:"permiso_aviso_revocado",wa_message_id:aceptado?"wamid-aviso-sintetico":null,
+          attempts:caso==="reintento"?2:1});
+        expect(vi.mocked(enviarTextoWhatsAppZernio).mock.calls.filter(([envio])=>envio.idempotencyKey===jobs.get(caso)))
+          .toHaveLength(caso==="pendiente"?0:1);
+        expect((await comercialLeer(owner,"revoca-"+caso)).consultas).toEqual([
+          expect.objectContaining({seguimientoSolicitado:true,seguimientoVigente:false}),
+        ]);
+      }
+      expect(await sql`select id from comercial_evento where organization_id=${org} and action='consulta_seguimiento'
+        and data->>'conversationId' like 'revoca-%'`).toHaveLength(3);
+      expect((await sql`select j.status,m.error from zernio_whatsapp_outbox j
+        join message m on m.organization_id=j.organization_id and m.id=j.message_id
+        where j.organization_id=${org} and j.request_key=${avisoCotizacion!}`)[0])
+        .toMatchObject({status:"cancelado",error:"permiso_aviso_revocado"});
+      expect(vi.mocked(enviarTextoWhatsAppZernio).mock.calls.some(([envio])=>envio.idempotencyKey===avisoCotizacion)).toBe(false);
+    } finally {
+      await sql`delete from zernio_whatsapp_credentials where id='cred-revocacion'`;
+      vi.unstubAllEnvs();
+    }
+  });
   it("ECP y bandeja mantienen evidencia, concurrencia y continuidad por proyecto", async () => {
     const org=owner.organizationId, hilo="ecp-laboratorio";
     const actor={...bot,conversationId:hilo};
@@ -224,14 +352,79 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
       }));
       const distinta=await call(actor,{...inventario,mensajeOrigenId:await entrada("¿Pueden abrir una tienda de bicicletas?"),consulta:"Evaluar tienda de bicicletas."});
       expect(distinta.consultaId).not.toBe(inicial.consultaId);
+      const alcance={...inventario,consultaId:distinta.consultaId};
+      const conPermiso=await call(actor,{...alcance,
+        mensajeOrigenId:await entrada("Agreguen entrega local. Les autorizo avisarme por WhatsApp cuando esté la respuesta."),
+        consulta:"Evaluar tienda de bicicletas con entrega local."});
+      expect(conPermiso).toMatchObject({consultaId:distinta.consultaId,
+        resultadoNegocio:"consulta_ampliada",seguimientoSolicitado:true});
+
+      const sinCoincidencia=await call(actor,{...inventario,consultaId:inicial.consultaId,
+        mensajeOrigenId:await entrada("Incluyan la sincronización. Cuando tengan noticias, me escriben por WhatsApp."),
+        consulta:"Evaluar también sincronización de inventario."});
+      expect(sinCoincidencia).toMatchObject({consultaId:inicial.consultaId,resultadoNegocio:"consulta_ampliada"});
+      expect(sinCoincidencia).not.toHaveProperty("seguimientoSolicitado");
+      const frase="Si necesitan confirmarlo con alguien, autorizo que me avisen por este WhatsApp";
+      const asunto="podrían conectarlo a nuestro inventario";
+      const turno=`Quisiera saber si ${asunto}. Por ahora solo estoy evaluando. ${frase}.`;
+      const evidencia={canal:"whatsapp",asunto,autorizacion:frase};
+      const ampliar={...inventario,consultaId:inicial.consultaId,
+        consulta:"Validar integración de inventario con la sincronización analizada."};
+      const negar=await call(actor,{...ampliar,consulta:"Validar otra modalidad de inventario.",
+        avisoResolucion:evidencia,mensajeOrigenId:await entrada(turno+" No me avisen después.")});
+      expect(negar).toMatchObject({resultadoNegocio:"consulta_ampliada",avisoResultado:"no_acreditado"});
+      expect(negar).not.toHaveProperty("seguimientoSolicitado");
+      const cruce=await call(actor,{...alcance,consulta:"Evaluar bicicletas y entrega local.",
+        avisoResolucion:evidencia,mensajeOrigenId:await entrada(turno)});
+      expect(cruce).toMatchObject({avisoResultado:"no_acreditado"});
+      const inventada=await call(actor,{...ampliar,consulta:"Validar datos de inventario.",
+        avisoResolucion:evidencia,mensajeOrigenId:await entrada(`Quisiera saber si ${asunto}.`)});
+      expect(inventada).toMatchObject({avisoResultado:"no_acreditado"});
+      const confirmada={...ampliar,requestKey:randomUUID(),avisoResolucion:evidencia,mensajeOrigenId:await entrada(turno)};
+      expect(await call(actor,confirmada)).toMatchObject({consultaId:inicial.consultaId,
+        resultadoNegocio:"consulta_ampliada",avisoResultado:"registrado",seguimientoSolicitado:true});
+      expect(await call(actor,confirmada)).toMatchObject({reintento:true,avisoResultado:"registrado"});
+      const permisos=await sql`select id from comercial_evento where organization_id=${org}
+        and action='consulta_seguimiento' and data->>'mensajeOrigenId'=${confirmada.mensajeOrigenId}`;
+      expect(permisos).toHaveLength(1);
+      const permisoSelectivo="Si necesitan confirmarlo con alguien, autorizo que me avisen sobre el inventario por este WhatsApp";
+      const fraseCompleta=`¿${asunto}?`;
+      const selectivo=await call(actor,{...ampliar,consulta:"Validar integración de inventario de dos almacenes.",
+        asuntoConsulta:fraseCompleta,avisoResolucion:{...evidencia,asunto:fraseCompleta,autorizacion:permisoSelectivo},
+        mensajeOrigenId:await entrada(`${fraseCompleta} Por ahora solo estoy evaluando. ${permisoSelectivo}. No me avisen por WhatsApp sobre la fotografía.`)});
+      expect(selectivo).toMatchObject({consultaId:inicial.consultaId,avisoResultado:"registrado",seguimientoSolicitado:true});
+      const avisoEstructurado={action:"consulta_seguimiento",conversationId:hilo,consultaId:inicial.consultaId,
+        avisoResolucion:evidencia,mensajeOrigenId:await entrada(turno)};
+      await expect(call(actor,{...avisoEstructurado,consultaId:distinta.consultaId})).rejects.toMatchObject({code:"seguimiento_no_acreditado"});
+      expect(await call(actor,avisoEstructurado)).toMatchObject({consultaId:inicial.consultaId,resultadoNegocio:"seguimiento_registrado"});
+      const previa=await comercialLeer(owner,hilo);
+      const preview={action:"comparar_alternativas",conversationId:hilo,alternativas:[
+        {conceptos:[{productoId:"estandar",cantidad:1}]},
+        {conceptos:[{productoId:"no-publicado",cantidad:1}]},
+      ]};
+      await expect(call({...actor,conversationId:"otro-hilo"},preview)).rejects.toMatchObject({code:"sin_permiso"});
+      const alternativas=await call(actor,preview);
+      expect(alternativas).toMatchObject({resultadoNegocio:"alternativas_evaluadas",alternativas:[
+        {conceptos:[{producto:"estandar",cantidad:1}]},{estado:"no_combinable",motivo:"producto_no_disponible"},
+      ]});
+      const trasComparar=await comercialLeer(owner,hilo);
+      expect(trasComparar.cotizaciones).toHaveLength(previa.cotizaciones.length);
+      expect(trasComparar.consultas).toHaveLength(previa.consultas!.length);
       const avisoInventario={action:"consulta_seguimiento",conversationId:hilo,consultaId:inicial.consultaId,
         mensajeOrigenId:await entrada("Sí, avísame por este WhatsApp cuando tengan respuesta sobre la integración de inventario.")};
       await expect(call(actor,{...avisoInventario,consultaId:distinta.consultaId})).rejects.toMatchObject({code:"seguimiento_no_acreditado"});
       expect(await call(actor,avisoInventario)).toMatchObject({consultaId:inicial.consultaId,resultadoNegocio:"seguimiento_registrado"});
       expect((await comercialLeer(actor,hilo)).consultas).toEqual(expect.arrayContaining([
         expect.objectContaining({id:inicial.consultaId,objeto:expect.arrayContaining(["integracion","inventario"]),seguimientoSolicitado:true}),
-        expect.objectContaining({id:distinta.consultaId,seguimientoSolicitado:false}),
+        expect.objectContaining({id:distinta.consultaId,seguimientoSolicitado:true}),
       ]));
+      const mismoMensaje=await entrada("Quiero revisar publicidad local. ¿Pueden revisar capacitación de empleados?");
+      const paralelo={...inventario,mensajeOrigenId:mismoMensaje};
+      const publicidad=await call(actor,{...paralelo,asuntoConsulta:"revisar publicidad local",consulta:"Evaluar publicidad local"});
+      const capacitacion=await call(actor,{...paralelo,asuntoConsulta:"revisar capacitación de empleados",consulta:"Evaluar capacitación de empleados"});
+      expect(publicidad.consultaId).not.toBe(capacitacion.consultaId);
+      await expect(call(actor,{...paralelo,asuntoConsulta:"revisar publicidad local",consulta:"Evaluar publicidad nacional"}))
+        .rejects.toMatchObject({code:"mensaje_origen_reutilizado"});
     } finally { cerrar(); }
   });
 
@@ -671,6 +864,24 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
   });
   it.skipIf(process.env.COMERCIAL_REAL_MODEL_TEST!=='1')('Asesor: modelo autónomo real contra API y PostgreSQL aislados',async()=>{
     await call(owner,{action:'sembrar'});
+    if(process.env.COMERCIAL_FOCAL==="dorados"){
+      // Reproducción de los cinco alcances publicados documentados en LUK-AS01.
+      // Las referencias privadas y paquetes hipotéticos de la semilla no se exponen.
+      const base:Record<string,{caracteristicas:string[];condiciones:string}>={
+        web:{caracteristicas:["Una página informativa adaptable, hasta cinco secciones","Botón de WhatsApp","Dominio básico, alojamiento y cuenta de correo durante 12 meses"],condiciones:"Precio fijo de alta estándar. Un canal de contacto distinto requiere confirmar alcance."},
+        tarjeta:{caracteristicas:["Un perfil profesional, contacto y hasta dos redes sociales","Subdominio y alojamiento durante 12 meses"],condiciones:"Precio fijo de alta estándar. No incluye dominio propio."},
+        menu:{caracteristicas:["Hasta 20 platillos en cuatro categorías","Consulta por WhatsApp","No confirma pedidos ni cobra dentro del menú","Subdominio y alojamiento durante 12 meses"],condiciones:"Precio fijo de alta estándar. Los excedentes requieren confirmar alcance y precio."},
+        catalogo:{caracteristicas:["Hasta 15 productos en cinco categorías con búsqueda","Consulta por WhatsApp","Dominio básico, alojamiento y cuenta de correo durante 12 meses","Sin carrito, cobro en línea ni inventario automático"],condiciones:"Precio fijo de alta estándar."},
+        citas:{caracteristicas:["Hasta seis servicios y solicitudes por WhatsApp","El negocio confirma cada cita manualmente","Dominio básico, alojamiento y cuenta de correo durante 12 meses"],condiciones:"Precio fijo de alta estándar. No incluye reservas automáticas."},
+      };
+      const ids=Object.keys(base);
+      await sql`update comercial_catalogo set data=jsonb_set(data,'{activo}','false'::jsonb)
+        where organization_id=${owner.organizationId} and not(id=any(${ids}::text[]))`;
+      for(const [id,ficha] of Object.entries(base)){
+        const datos=JSON.stringify({...ficha,precioEstado:"aprobado",...(id==="catalogo"&&{limites:{productos:15,categorias:5}})});
+        await sql`update comercial_catalogo set data=data||${datos}::jsonb where organization_id=${owner.organizationId} and id=${id}`;
+      }
+    }
     const server=createServer(async(req,res)=>{
       try{
         const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));const raw=Buffer.concat(chunks).toString();
@@ -698,7 +909,9 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
           const conversationId=new URL('http://local'+req.url).searchParams.get('conversationId')!;
           if(!conversationId.startsWith('real-model-'))throw Error('Fuera de fixture');
           const state=await comercialLeer({...bot,conversationId},conversationId);
-          const eventos=await sql`select action,cotizacion_id from comercial_evento where organization_id=${owner.organizationId}
+          const eventos=await sql`select action,cotizacion_id,
+              case when action='continuidad_propuesta' then data- 'evidencia' else null end as data
+            from comercial_evento where organization_id=${owner.organizationId}
             and data->>'conversationId'=${conversationId}`;
           state.eventos=eventos;
           res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(state));return;

@@ -2,6 +2,7 @@ import type { TransactionSql } from "postgres";
 import { randomUUID } from "node:crypto";
 import { getSql } from "@/lib/db";
 import { ComercialError, type Actor, type Comando } from "./contracts";
+import { revocacionPosterior } from "./revocacion";
 
 type Resolver = Extract<Comando,{action:"consulta_resolver"}>;
 
@@ -23,6 +24,11 @@ export async function leerConsultas(sql:TransactionSql,org:string,hilo?:string) 
     exists(select 1 from comercial_evento s where s.organization_id=e.organization_id
       and s.action='consulta_seguimiento' and s.data->>'conversationId'=c.id
       and s.data->>'consultaId'=e.id) as "seguimientoSolicitado",
+    exists(select 1 from comercial_evento s join message m on m.organization_id=s.organization_id
+      and m.id=s.data->>'mensajeOrigenId' and m.conversation_id=c.id and m.direction='in' and m.scope_kind='commercial'
+      where s.organization_id=e.organization_id and s.action='consulta_seguimiento'
+        and s.data->>'conversationId'=c.id and s.data->>'consultaId'=e.id
+        and not ${revocacionPosterior(sql)}) as "seguimientoVigente",
     exists(select 1 from comercial_evento v
       join comercial_cotizacion q on q.organization_id=v.organization_id and q.id=v.cotizacion_id
         and q.conversation_id=c.id and q.contact_id=p.id and q.aprobada_version=q.version
@@ -102,11 +108,11 @@ async function rutaResolucion(sql:TransactionSql,org:string,evento:string) {
           and m.conversation_id=c.id and m.direction='in' and m.scope_kind='commercial'
         where s.organization_id=r.organization_id and s.action='consulta_seguimiento'
           and s.data->>'consultaId'=q.id and s.data->>'conversationId'=c.id
-          and not exists(select 1 from message posterior where posterior.organization_id=m.organization_id
-            and posterior.conversation_id=m.conversation_id and posterior.direction='in'
-            and posterior.scope_kind='commercial' and posterior.created_at>m.created_at
-            and posterior.text ~* '(no|nunca)[[:space:]]+(me[[:space:]]+)?(avis|notifi|envi|escrib|contact)'))
-        then 'consentimiento_no_acreditado'
+          and not ${revocacionPosterior(sql)})
+        then case when exists(select 1 from comercial_evento s
+          where s.organization_id=r.organization_id and s.action='consulta_seguimiento'
+            and s.data->>'consultaId'=q.id and s.data->>'conversationId'=c.id)
+          then 'permiso_aviso_revocado' else 'consentimiento_no_acreditado' end
       when c.last_inbound_at is null or c.last_inbound_at<=clock_timestamp()-interval '24 hours'
         or c.last_inbound_at>clock_timestamp() then 'ventana_cerrada_sin_plantilla'
       when exists(select 1 from message m where m.organization_id=c.organization_id and m.conversation_id=c.id

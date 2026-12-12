@@ -128,6 +128,15 @@ export async function encolarEnvioWhatsAppZernio(input: {
 function propietario(job: Job) {
   return and(eq(schema.zernioWhatsappOutbox.id, job.id), eq(schema.zernioWhatsappOutbox.status, "procesando"), eq(schema.zernioWhatsappOutbox.attempts, job.attempts));
 }
+async function cancelarSalida(job:Job, motivo:string) {
+  await getDb().transaction(async tx => {
+    const [cancelado] = await tx.update(schema.zernioWhatsappOutbox)
+      .set({status:"cancelado",leasedUntil:null,updatedAt:new Date()}).where(propietario(job))
+      .returning({id:schema.zernioWhatsappOutbox.id});
+    if (cancelado) await tx.update(schema.message).set({status:"failed",error:motivo})
+      .where(and(eq(schema.message.id,job.messageId),eq(schema.message.organizationId,job.organizationId)));
+  });
+}
 async function aplazarAvisoPago(job: Job, motivo: string) {
   if (Date.now() - job.createdAt.getTime() >= MAX_EDAD_MS) return false;
   await getDb().transaction(async tx => {
@@ -145,18 +154,12 @@ export async function procesarEnvioZernioReservado(job: Job) {
   const aviso = resolucion || job.requestKey.startsWith('comercial-aviso:');
   try {
     const pago = job.requestKey.startsWith("comercial-pago:") ? await rutaAvisoPago(job) : null;
-    const bloqueo = resolucion ? await motivoBloqueoResolucion(job) : aviso ? await motivoBloqueoAviso(job.id) :
-      job.requestKey.startsWith("comercial-clip:") ? await motivoBloqueoCobro(job) :
+    const bloqueo = job.requestKey.startsWith("comercial-clip:") ? await motivoBloqueoCobro(job) :
       job.requestKey.startsWith("comercial-spei:") ? await motivoBloqueoCobro(job, true) :
       job.requestKey.startsWith("comercial-opciones:") ? await motivoBloqueoCobro(job, false, true) : pago?.bloqueo;
     if (bloqueo) {
       if (pago && ["ventana_cerrada", "sin_plantilla_aprobada", "permiso_pago_revocado"].includes(bloqueo) && await aplazarAvisoPago(job,bloqueo)) return;
-      await db.transaction(async tx => {
-        const [cancelado] = await tx.update(schema.zernioWhatsappOutbox).set({status:'cancelado',leasedUntil:null,updatedAt:new Date()})
-          .where(propietario(job)).returning({id:schema.zernioWhatsappOutbox.id});
-        if (cancelado) await tx.update(schema.message).set({status:'failed',error:bloqueo})
-          .where(and(eq(schema.message.id,job.messageId),eq(schema.message.organizationId,job.organizationId)));
-      });
+      await cancelarSalida(job,bloqueo);
       return;
     }
     if (job.attempts > MAX_INTENTOS) throw new MetaApiError("Límite de intentos agotado", { status: 400 });
@@ -169,6 +172,16 @@ export async function procesarEnvioZernioReservado(job: Job) {
       .where(and(eq(schema.message.id, job.messageId), eq(schema.message.organizationId, job.organizationId))).limit(1);
     if(msg?.scope && msg.scope!=="commercial")throw new MetaApiError("Ámbito no comercial",{status:400});
     if (!msg?.text) throw new MetaApiError("Mensaje no disponible", { status: 400 });
+    if (aviso) {
+      const [vigente] = await db.select({id:schema.zernioWhatsappOutbox.id})
+        .from(schema.zernioWhatsappOutbox).where(propietario(job)).limit(1);
+      if (!vigente) return;
+      const motivo = resolucion ? await motivoBloqueoResolucion(job) : await motivoBloqueoAviso(job.id);
+      if (motivo) {
+        await cancelarSalida(job,motivo);
+        return;
+      }
+    }
     const destino = { token: cred.token, cuentaAutorizada: job.accountRef, conversationId: job.threadRef };
     const esNota = (msg.nota as { notaZernio?: boolean } | null)?.notaZernio === true;
     let wamid: string | undefined;

@@ -13,9 +13,8 @@ import { marcarEstadoPorRespuesta } from "@/server/ai/credentials";
  * cuando el proveedor la rechaza (401, o 402 sin saldo) es el CRM quien se
  * entera y la pausa en la pantalla, igual que con el agente que traía.
  *
- * No interpreta el cuerpo: se reenvía como llegó. Entenderlo convertiría al
- * CRM en un mini-OpenRouter que hay que actualizar cada vez que un proveedor
- * agrega un campo.
+ * Reenvía el cuerpo tal como llegó. Solo consulta los metadatos documentados
+ * de OpenRouter para evitar convertir un bloqueo temporal en una pausa permanente.
  *
  * Sin lista de modelos permitidos, a diferencia de cloud (spec 036, D4): allá
  * el cerebro puede ser de un tercero; aquí lo pone quien instala y entra con
@@ -27,7 +26,7 @@ import { marcarEstadoPorRespuesta } from "@/server/ai/credentials";
 export const LLM_PROXY_TIMEOUT_MS = 120_000;
 
 export type ResultadoProxy =
-  | { ok: true; status: number; cuerpo: string; contentType: string }
+  | { ok: true; status: number; cuerpo: string; contentType: string; retryAfter?:string }
   | { ok: false; status: number; code: string; message: string };
 
 export async function pensarPorElCerebro(input: {
@@ -97,21 +96,39 @@ export async function pensarPorElCerebro(input: {
     httpUpstream = res.status;
     const cuerpo = await res.text();
 
-    // El estado de la credencial lo dicta quien cobra. El respaldo del
-    // entorno no tiene fila que pausar. `.catch`: un fallo al escribir el
-    // estado no convierte la respuesta del proveedor en un error.
-    if (!res.ok && provider.source === "org") {
-      await marcarEstadoPorRespuesta(input.organizationId, res.status, cuerpo.slice(0, 200)).catch(
-        () => {}
-      );
+    let categoria = res.ok ? "respuesta_http" : "error_http";
+    let permitirOtroTurno = false;
+    if (proveedor === "openrouter" && (res.status === 402 || res.status === 403)) {
+      try {
+        const meta=JSON.parse(cuerpo).error?.metadata;
+        if (meta?.limit_source === "openrouter_in_flight_budget" || meta?.reason === "in_flight_budget_exhausted") {
+          categoria="presupuesto_en_curso";
+          permitirOtroTurno=true;
+        } else if (meta?.limit_source === "openrouter_key_limit") {
+          categoria="limite_clave";
+          permitirOtroTurno=true;
+        } else if (meta?.limit_source === "openrouter_credits") {
+          categoria="credito_cuenta";
+        } else {
+          categoria="limite_proveedor_sin_clasificar";
+        }
+      } catch {
+        categoria="limite_proveedor_sin_clasificar";
+      }
+    }
+    if (!res.ok && provider.source === "org" && !permitirOtroTurno) {
+      const detalle=proveedor==="openrouter" && res.status===402 ? categoria : cuerpo.slice(0,200);
+      await marcarEstadoPorRespuesta(input.organizationId, res.status, detalle).catch(() => {});
     }
 
-    registrar(res.ok ? "respuesta_http" : "error_http", res.status);
+    registrar(categoria, res.status);
     return {
       ok: true,
       status: res.status,
       cuerpo,
       contentType: res.headers.get("content-type") ?? "application/json",
+      ...(categoria==="presupuesto_en_curso" && /^\d{1,2}$/.test(res.headers.get("retry-after")??"")
+        ? {retryAfter:res.headers.get("retry-after")!} : {}),
     };
   } catch (err) {
     registrar(err instanceof Error && err.name === "AbortError" ? "timeout" : httpUpstream === null ? "error_comunicacion" : "error_lectura_respuesta", 504);

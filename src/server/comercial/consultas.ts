@@ -9,18 +9,26 @@ type Resolver = Extract<Comando,{action:"consulta_resolver"}>;
 export async function leerConsultas(sql:TransactionSql,org:string,hilo?:string) {
   return sql`select e.id, c.id as "conversationId",p.name as cliente,
     e.data->>'proyecto' as proyecto,e.data->>'tipo' as tipo,e.data->>'consulta' as consulta,
-    e.created_at as "creadaEn", transicion.created_at as "actualizadaEn",transicion.responsable,
+    to_char(e.created_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "creadaEn",
+    to_char(greatest(transicion.created_at,aporte.created_at),'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "actualizadaEn",transicion.responsable,
     transicion.respuesta,
     array(select a.data->>'ampliacion' from comercial_evento a
       where a.organization_id=e.organization_id and a.action='consulta_contexto'
         and a.data->>'conversationId'=c.id and a.data->>'consultaId'=e.id and a.data ? 'ampliacion'
       order by a.created_at desc,a.id desc limit 5) as ampliaciones,
-    coalesce(transicion.revision,0)::int as revision,
-    case when salida.id is not null then 'comunicada' else coalesce(transicion.estado,'pendiente') end as estado,
+    (coalesce(transicion.revision,0)+coalesce(aporte.revisiones,0))::int as revision,
+    case when aporte.created_at>transicion.created_at then 'en_revision'
+      when salida.id is not null then 'comunicada' else coalesce(transicion.estado,'pendiente') end as estado,
+    coalesce(aporte.created_at>transicion.created_at,false) as "informacionNueva",
+    (select count(distinct ids.id)::int from comercial_evento a
+      cross join lateral jsonb_array_elements_text(a.data->'materiales') ids(id)
+      where a.organization_id=e.organization_id and a.action='consulta_contexto'
+        and a.data->>'conversationId'=c.id and a.data->>'consultaId'=e.id) as "materialesVinculados",
     salida.id as "mensajeSalidaId",presupuesto.valor as presupuesto,
     case when aviso.status='incierto' then 'incierto'
       else coalesce(avisoMensaje.status,aviso.status,transicion.aviso) end as "estadoAviso",
-    coalesce(avisoMensaje.error,transicion.motivo) as "motivoAviso",
+    case when avisoMensaje.status in ('sent','delivered','read') then null
+      else coalesce(avisoMensaje.error,transicion.motivo) end as "motivoAviso",
     exists(select 1 from comercial_evento s where s.organization_id=e.organization_id
       and s.action='consulta_seguimiento' and s.data->>'conversationId'=c.id
       and s.data->>'consultaId'=e.id) as "seguimientoSolicitado",
@@ -28,6 +36,7 @@ export async function leerConsultas(sql:TransactionSql,org:string,hilo?:string) 
       and m.id=s.data->>'mensajeOrigenId' and m.conversation_id=c.id and m.direction='in' and m.scope_kind='commercial'
       where s.organization_id=e.organization_id and s.action='consulta_seguimiento'
         and s.data->>'conversationId'=c.id and s.data->>'consultaId'=e.id
+        and (aporte.created_at is null or s.created_at>aporte.created_at)
         and not ${revocacionPosterior(sql,true)}) as "seguimientoVigente",
     exists(select 1 from comercial_evento v
       join comercial_cotizacion q on q.organization_id=v.organization_id and q.id=v.cotizacion_id
@@ -48,6 +57,11 @@ export async function leerConsultas(sql:TransactionSql,org:string,hilo?:string) 
       and r.data->>'consultaId'=e.id and r.data->>'conversationId'=c.id
     order by r.created_at desc,r.id desc limit 1
   ) transicion on true
+  left join lateral (
+    select max(a.created_at) as created_at,count(*) as revisiones from comercial_evento a
+    where a.organization_id=e.organization_id and a.action='consulta_contexto'
+      and a.data->>'conversationId'=c.id and a.data->>'consultaId'=e.id and a.data->>'reanuda'='true'
+  ) aporte on true
   left join zernio_whatsapp_outbox aviso on aviso.organization_id=e.organization_id and aviso.id=transicion.job
   left join message avisoMensaje on avisoMensaje.organization_id=e.organization_id and avisoMensaje.id=aviso.message_id
   left join lateral (
@@ -70,7 +84,8 @@ export async function leerConsultas(sql:TransactionSql,org:string,hilo?:string) 
   ) presupuesto on true
   where e.organization_id=${org} and e.action='consulta_interna' and not c.is_test
     and (${hilo??null}::text is null or c.id=${hilo??null})
-  order by (coalesce(transicion.estado,'pendiente')='resuelta'),e.created_at desc,e.id desc
+  order by (coalesce(transicion.estado,'pendiente')='resuelta' and not coalesce(aporte.created_at>transicion.created_at,false)),
+    greatest(e.created_at,aporte.created_at) desc,e.id desc
   limit ${hilo?12:60}`;
 }
 
@@ -78,13 +93,17 @@ export async function estadoConsulta(sql:TransactionSql,actor:Actor,cmd:Resolver
   const [solicitud] = await sql`select id from comercial_evento where organization_id=${actor.organizationId}
     and id=${cmd.consultaId} and action='consulta_interna' and data->>'conversationId'=${cmd.conversationId}`;
   if(!solicitud) throw new ComercialError("no_encontrada",404);
-  const [anterior] = await sql`select coalesce(data->>'estado','resuelta') as estado,count(*) over()::int as revision
+  const [anterior] = await sql`select coalesce(data->>'estado','resuelta') as estado,created_at,count(*) over()::int as revision
     from comercial_evento where organization_id=${actor.organizationId} and action='consulta_resolver'
     and data->>'consultaId'=${cmd.consultaId} and data->>'conversationId'=${cmd.conversationId}
     order by created_at desc,id desc limit 1`;
   const estado=cmd.estado??"resuelta";
-  const revision=anterior?.revision??0;
-  if(anterior?.estado==="resuelta") throw new ComercialError("consulta_ya_resuelta");
+  const [aporte]=await sql`select max(created_at) as fecha,count(*)::int as revisiones from comercial_evento
+    where organization_id=${actor.organizationId} and action='consulta_contexto' and data->>'reanuda'='true'
+      and data->>'consultaId'=${cmd.consultaId} and data->>'conversationId'=${cmd.conversationId}`;
+  const revision=(anterior?.revision??0)+(aporte?.revisiones??0);
+  if(anterior?.estado==="resuelta" && !(aporte?.fecha && aporte.fecha>anterior.created_at))
+    throw new ComercialError("consulta_ya_resuelta");
   if((cmd.revision??0)!==revision) throw new ComercialError("consulta_revision_desactualizada");
   if(estado!=="en_revision" && !cmd.respuesta) throw new ComercialError("falta_respuesta_interna",422);
   return {consultaId:cmd.consultaId,estado,revision:revision+1,
@@ -97,6 +116,7 @@ async function rutaResolucion(sql:TransactionSql,org:string,evento:string) {
       when c.id is null or c.channel<>'whatsapp' or c.is_test or not coalesce(z.enabled,false)
         or nullif(c.channel_thread_ref,'') is null then 'canal_no_disponible'
       when not c.ai_enabled or c.handoff_at is not null or c.handoff_pending_message_id is not null then 'atencion_humana'
+      when ciclo.fecha>r.created_at then 'resolucion_no_vigente'
       when exists(select 1 from demo_session d where d.organization_id=c.organization_id
         and d.conversation_id=c.id and d.kind='external' and d.state='active')
         or exists(select 1 from demo_whatsapp_link l
@@ -108,10 +128,12 @@ async function rutaResolucion(sql:TransactionSql,org:string,evento:string) {
           and m.conversation_id=c.id and m.direction='in' and m.scope_kind='commercial'
         where s.organization_id=r.organization_id and s.action='consulta_seguimiento'
           and s.data->>'consultaId'=q.id and s.data->>'conversationId'=c.id
+          and (ciclo.fecha is null or s.created_at>ciclo.fecha)
           and not ${revocacionPosterior(sql,true)})
         then case when exists(select 1 from comercial_evento s
           where s.organization_id=r.organization_id and s.action='consulta_seguimiento'
-            and s.data->>'consultaId'=q.id and s.data->>'conversationId'=c.id)
+            and s.data->>'consultaId'=q.id and s.data->>'conversationId'=c.id
+            and (ciclo.fecha is null or s.created_at>ciclo.fecha))
           then 'permiso_aviso_revocado' else 'consentimiento_no_acreditado' end
       when c.last_inbound_at is null or c.last_inbound_at<=clock_timestamp()-interval '24 hours'
         or c.last_inbound_at>clock_timestamp() then 'ventana_cerrada_sin_plantilla'
@@ -121,6 +143,7 @@ async function rutaResolucion(sql:TransactionSql,org:string,evento:string) {
           and nuevo.direction='in' and nuevo.scope_kind='commercial' and nuevo.created_at>m.created_at
         where s.organization_id=r.organization_id and s.action='consulta_seguimiento'
           and s.data->>'consultaId'=q.id and s.data->>'operacion'='aviso_resolucion'
+          and (ciclo.fecha is null or s.created_at>ciclo.fecha)
           and not ${revocacionPosterior(sql,true)}
           and not exists(select 1 from comercial_evento mas_reciente join message permiso
             on permiso.organization_id=mas_reciente.organization_id and permiso.id=mas_reciente.data->>'mensajeOrigenId'
@@ -146,6 +169,9 @@ async function rutaResolucion(sql:TransactionSql,org:string,evento:string) {
     left join conversation c on c.organization_id=q.organization_id and c.id=q.data->>'conversationId'
       and c.contact_id=q.data->>'contactoId'
     left join zernio_whatsapp_credentials z on z.organization_id=c.organization_id
+    left join lateral (select max(a.created_at) as fecha from comercial_evento a
+      where a.organization_id=q.organization_id and a.action='consulta_contexto'
+        and a.data->>'consultaId'=q.id and a.data->>'conversationId'=c.id and a.data->>'reanuda'='true') ciclo on true
     where r.organization_id=${org} and r.id=${evento} and r.action='consulta_resolver'
       and r.data->>'estado'='resuelta' and r.data ? 'estadoAviso'`;
   return ruta;

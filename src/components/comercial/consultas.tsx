@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { RESOLUCION_CONSULTA_MAX } from "@/lib/comercial-consultas";
+import { urlDeConversacion } from "@/lib/avisos-sistema";
 import { Button } from "@/components/ui/button";
 
 const estados = {
@@ -13,6 +14,7 @@ export type ConsultaComercial = {
   presupuesto:string|null;estado:keyof typeof estados;revision:number;responsable:string|null;
   creadaEn:string;actualizadaEn:string|null;respuesta:string|null;mensajeSalidaId:string|null;precioAutorizado:boolean;
   ampliaciones?:string[];seguimientoSolicitado?:boolean;seguimientoVigente?:boolean;estadoAviso?:string|null;motivoAviso?:string|null;
+  informacionNueva?:boolean;materialesVinculados?:number;
 };
 
 const motivosAviso: Record<string,string> = {
@@ -45,7 +47,7 @@ function Consulta({consulta:c,busy,enviar,timezone}:{
   return <article className="space-y-3 rounded-xl border bg-card p-4">
     <header className="flex flex-wrap items-start justify-between gap-2">
       <div><h2 className="font-semibold">{c.proyecto}</h2><p className="text-sm text-muted-foreground">{c.cliente||"Prospecto"} · {fecha(c.creadaEn)}</p></div>
-      <span className="rounded-md border px-2 py-1 text-xs">{estados[c.estado]}</span>
+      <span className="rounded-md border px-2 py-1 text-xs">{c.informacionNueva?"Información recibida · revisar":estados[c.estado]}</span>
     </header>
     <p className="text-xs text-muted-foreground">
       Folio <span className="break-all font-mono">{c.id}</span> · {tipos[c.tipo]??c.tipo}
@@ -54,16 +56,17 @@ function Consulta({consulta:c,busy,enviar,timezone}:{
     {!!c.ampliaciones?.length&&<ul className="space-y-1 border-l pl-3 text-sm">
       {c.ampliaciones.map((texto,i)=><li key={i}>Ampliación · {texto}</li>)}
     </ul>}
+    {!!c.materialesVinculados&&<a className="text-sm text-primary underline" href={urlDeConversacion(c.conversationId)}>Ver material en la conversación ({c.materialesVinculados})</a>}
     <p className="text-sm text-muted-foreground">{c.seguimientoSolicitado
-      ? c.seguimientoVigente===false ? "Solicitud registrada. El permiso ya no está vigente."
+      ? c.seguimientoVigente===false ? "No hay permiso vigente para un aviso nuevo."
         : "Solicitud de aviso registrada. El permiso se vuelve a comprobar al despachar."
       : "Sin solicitud de aviso registrada."}</p>
     {c.presupuesto&&<p className="text-sm">Presupuesto declarado · {c.presupuesto}</p>}
     {c.precioAutorizado&&<p className="text-sm font-medium">Precio autorizado en la cotización vinculada</p>}
     {c.responsable&&<p className="text-sm text-muted-foreground">Responsable · {c.responsable}{c.actualizadaEn&&` · ${fecha(c.actualizadaEn)}`}</p>}
-    {c.respuesta&&<p className="whitespace-pre-wrap border-t pt-2 text-sm">{c.respuesta}</p>}
+    {c.respuesta&&<p className="whitespace-pre-wrap border-t pt-2 text-sm">{c.informacionNueva&&<strong className="block">Respuesta anterior</strong>}{c.respuesta}</p>}
     {c.estadoAviso&&<p className="text-sm text-muted-foreground">
-      {c.estadoAviso==="delivered"||c.estadoAviso==="read" ? "Aviso entregado" :
+      {c.estadoAviso==="delivered"||c.estadoAviso==="read" ? (c.informacionNueva?"Aviso anterior entregado":"Aviso entregado") :
        c.estadoAviso==="sent" ? "Aviso enviado, entrega pendiente" :
        c.estadoAviso==="incierto" ? "Envío incierto. Confirma en el canal antes de reenviar." :
        c.motivoAviso ? (motivosAviso[c.motivoAviso]??"No se pudo confirmar el aviso") :
@@ -84,6 +87,7 @@ function Consulta({consulta:c,busy,enviar,timezone}:{
         <Button variant="outline" disabled={busy||longitud<3||excedida} onClick={()=>void guardar("requiere_informacion")}>Pedir información</Button>
         <Button disabled={busy||longitud<3||excedida} onClick={()=>void guardar("resuelta")}>Guardar resolución</Button>
       </div>
+      <p className="text-xs text-muted-foreground">«Pedir información» registra los datos que faltan en la bandeja. «Guardar resolución» comprueba si se puede avisar al cliente por WhatsApp.</p>
     </div>}
   </article>;
 }

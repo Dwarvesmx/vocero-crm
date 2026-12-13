@@ -176,6 +176,38 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
       expect((await sql`select status,attempts from zernio_whatsapp_outbox where id=${trabajo!.id}`)[0])
         .toMatchObject({status:"completado",attempts:1});
       expect(vi.mocked(enviarTextoWhatsAppZernio).mock.calls.filter(([envio])=>envio.idempotencyKey===trabajo!.request_key)).toHaveLength(1);
+
+      await sql`update message set status='delivered' where id=
+        (select message_id from zernio_whatsapp_outbox where id=${trabajo!.id})`;
+      const respuestaCliente=await entrada("Mi catálogo tiene cuatro pasteles y recibo más pedidos en las tardes.");
+      const foto=randomUUID(), archivo=randomUUID();
+      await sql`insert into media_asset(id,organization_id,kind,fetch_status)
+        values(${archivo},${org},'image','available')`;
+      await sql`insert into message(id,organization_id,conversation_id,direction,text,type,media_asset_id,scope_kind)
+        values(${foto},${org},${hilo},'in','','image',${archivo},'commercial')`;
+      const ampliar={action:"consulta_interna",conversationId:hilo,consultaId:otra.consultaId,
+        proyecto:"Fotografía",tipo:"disponibilidad",consulta:"El catálogo tiene cuatro pasteles; recibe más pedidos en las tardes.",
+        alcanceContextual:true,mensajeOrigenId:respuestaCliente,dispatchId:await despacho([respuestaCliente,foto]),
+        materiales:[foto],requestKey:"aporte-con-foto"};
+      await expect(call(actor,{...ampliar,proyecto:"Negocio de comida"})).rejects.toMatchObject({code:"consulta_no_ampliable"});
+      await expect(call(actor,{...ampliar,materiales:[entradaDirecta]})).rejects.toMatchObject({code:"material_consulta_no_acreditado"});
+      const aportes=await Promise.all([call(actor,ampliar),call(actor,ampliar)]);
+      expect(aportes.map(a=>a.resultadoNegocio).sort()).toEqual(["consulta_ampliada","sin_cambios"]);
+      expect(aportes.every(a=>a.estado==="en_revision")).toBe(true);
+      expect((await comercialLeer(owner,hilo)).consultas?.find(c=>c.id===otra.consultaId)).toMatchObject({
+        estado:"en_revision",revision:2,informacionNueva:true,materialesVinculados:1,
+        respuesta:"Se puede revisar conforme al número de productos.",estadoAviso:"delivered",seguimientoVigente:false,
+      });
+      const resolver={action:"consulta_resolver",conversationId:hilo,consultaId:otra.consultaId,
+        respuesta:"Podemos revisar la fotografía de los cuatro productos."};
+      await expect(call(owner,{...resolver,revision:1})).rejects.toMatchObject({code:"consulta_revision_desactualizada"});
+      await call(owner,{...resolver,revision:2});
+      await prepararAvisosResolucion();
+      expect(await sql`select id from comercial_evento where organization_id=${org}
+        and action='consulta_contexto' and data->>'consultaId'=${String(otra.consultaId)}`).toHaveLength(1);
+      expect(await sql`select j.id from zernio_whatsapp_outbox j join comercial_evento r
+        on r.organization_id=j.organization_id and r.data->>'jobId'=j.id
+        where r.organization_id=${org} and r.action='consulta_resolver' and r.data->>'consultaId'=${String(otra.consultaId)}`).toHaveLength(1);
     } finally {
       await sql`delete from zernio_whatsapp_credentials where id='cred-decisiones'`;
       vi.unstubAllEnvs();
@@ -446,7 +478,7 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
           last_inbound_at=clock_timestamp(),ai_enabled=true where organization_id=${org} and id=${hilo}`;
         await prepararAvisosResolucion();
         expect((await comercialLeer(owner,hilo)).consultas).toEqual([expect.objectContaining({
-          estado:"resuelta",motivoAviso:"consentimiento_no_acreditado",
+          estado:"resuelta",motivoAviso:"permiso_aviso_revocado",
         })]);
         await call(actor,{...seguimiento,mensajeOrigenId:await entrada("Sí, avísame por WhatsApp cuando tengan respuesta sobre difusión.")});
         await Promise.all([prepararAvisosResolucion(),prepararAvisosResolucion()]);
@@ -1049,6 +1081,18 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
           await sql`insert into contact(id,organization_id,wa_identity,name) values(${contact},${owner.organizationId},${contact},'Barbería sintética')`;
           await sql`insert into conversation(id,organization_id,contact_id,is_test) values(${conv},${owner.organizationId},${contact},false)`;
           let quote=null;
+          if(body.retornoConsulta && process.env.COMERCIAL_FOCAL==="dorados") {
+            const actor={...bot,conversationId:conv}, origen=randomUUID();
+            await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind)
+              values(${origen},${owner.organizationId},${conv},'in',${body.retornoConsulta.origen},'commercial')`;
+            const q=await call(actor,{action:"consulta_interna",conversationId:conv,mensajeOrigenId:origen,
+              proyecto:"Negocio de comida",tipo:"alcance",consulta:"Evaluar atención de pedidos por WhatsApp con carga mínima para el negocio."});
+            await call(owner,{action:"consulta_resolver",conversationId:conv,consultaId:q.consultaId,
+              respuesta:body.retornoConsulta.respuesta});
+            await sql`insert into message(id,organization_id,conversation_id,direction,text,status,scope_kind,ai_generated)
+              values(${randomUUID()},${owner.organizationId},${conv},'out',
+                ${"Sobre «Negocio de comida»: "+body.retornoConsulta.respuesta},'delivered','commercial',true)`;
+          }
           if(body.flujoDecision && process.env.COMERCIAL_FOCAL==="dorados") {
             await guardarZernioWhatsApp({organizationId:owner.organizationId,accountRef:"cuenta-sintetica",
               token:"credencial-sintetica",secreto:"secreto-sintetico",enabled:true});
@@ -1131,7 +1175,8 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
           const state=await comercialLeer({...bot,conversationId},conversationId);
           const eventos=await sql`select action,cotizacion_id,
               case when action='continuidad_propuesta' or action in ('decision_ofrecer','decision_responder','decision_revocar_aviso','decision_autorizar_aviso','consulta_seguimiento')
-                then data- 'evidencia' - 'declaracionDirecta' else null end as data
+                then data- 'evidencia' - 'declaracionDirecta'
+                when action='consulta_contexto' then jsonb_build_object('reanuda',data->'reanuda') else null end as data
             from comercial_evento where organization_id=${owner.organizationId}
             and data->>'conversationId'=${conversationId}`;
           state.eventos=eventos;

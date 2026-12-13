@@ -355,13 +355,14 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
         proyecto:q.proyecto as string|null,folio:q.folio as string,version:q.version as number,estado:q.estado as string,
         avisoAutorizado:Boolean(q.consentimiento?.registrado)}))}}),
       ...(actor.userId && canConfigure(actor.role) && {consultas}),
-      ...(!actor.userId && {consultas:consultas.map(({id,proyecto,tipo,estado,consulta,respuesta,seguimientoSolicitado,seguimientoVigente,estadoAviso,ampliaciones})=>({
-        id,proyecto,tipo,estado,seguimientoSolicitado,seguimientoVigente,estadoAviso,
+      ...(!actor.userId && {consultas:consultas.map(({id,proyecto,tipo,estado,consulta,respuesta,seguimientoSolicitado,seguimientoVigente,estadoAviso,ampliaciones,informacionNueva,materialesVinculados})=>({
+        id,proyecto,tipo,estado,seguimientoSolicitado,seguimientoVigente,estadoAviso,informacionNueva,materialesVinculados,
+        ampliaciones,
         objeto:[...objetoConsulta([consulta,...(ampliaciones??[])].join(" "))].slice(0,60),
-        ...(estado!=='en_revision' && respuesta && {respuesta})
+        ...((estado!=='en_revision' || informacionNueva) && respuesta && {respuesta})
       }))}),
       ...(!actor.userId && { modalidadesComerciales: true, seguimientoConsultas: true, evidenciaAvisoResolucion: true,
-        compararAlternativas: true, continuidadPropuestas: true, decisionesContextuales, decisiones }),
+        compararAlternativas: true, continuidadPropuestas: true, continuidadConsultas:true, decisionesContextuales, decisiones }),
       ...(clipDisponible && { clipDisponible: true }), ...(general && { cobrosGenerales: true }),
       negociacionActiva, nuevoProyectoPendiente:Boolean(proyectoNuevo || activa?.action === 'consulta_interna'), pedidos: actor.userId ? pedidos : pedidos.map(p => ({ id:p.id,cotizacion_id:p.cotizacion_id,version:p.version,estado:p.estado,enlace:p.enlace,...(p.opcionesPago && { opcionesPago:p.opcionesPago }) })), eventos, versiones,
       ...(actor.userId && { verificacion }) };
@@ -429,8 +430,10 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
         return estadoCotizacion(sql,actor.organizationId,actual);
       }
       if(cmd.action==="consulta_interna"){
-        const [ultima]=await sql`select coalesce(data->>'estado','resuelta') as estado from comercial_evento
-          where organization_id=${actor.organizationId} and action='consulta_resolver'
+        const [ultima]=await sql`select case when action='consulta_contexto' then 'en_revision'
+          else coalesce(data->>'estado','resuelta') end as estado from comercial_evento
+          where organization_id=${actor.organizationId} and (action='consulta_resolver'
+            or (action='consulta_contexto' and data->>'reanuda'='true'))
           and data->>'conversationId'=${cmd.conversationId} and data->>'consultaId'=${previo.result.consultaId}
           order by created_at desc,id desc limit 1`;
         return {...previo.result,estado:ultima?.estado??"pendiente",resultadoNegocio:"sin_cambios",reintento:true};
@@ -601,20 +604,37 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       result=await estadoConsulta(sql,actor,cmd);
     } else if (cmd.action === "consulta_interna") {
       const c=await contexto(sql,actor,cmd.conversationId);
-      const [origen]=await sql`select id,text from message where organization_id=${actor.organizationId}
+      const [origen]=await sql`select id,text,created_at from message where organization_id=${actor.organizationId}
         and conversation_id=${cmd.conversationId} and id=${cmd.mensajeOrigenId}
         and direction='in' and scope_kind='commercial' and created_at<=clock_timestamp()`;
       if(!origen) throw new ComercialError('mensaje_origen_invalido',422);
-      const candidatas=await sql`select e.id,e.data,coalesce(ultima.estado,'pendiente') as estado
+      const materiales=cmd.materiales ? await sql`select distinct m.id from dispatch d join message m
+        on m.organization_id=d.organization_id and m.conversation_id=d.conversation_id and d.message_ids ? m.id
+        join media_asset archivo on archivo.organization_id=m.organization_id and archivo.id=m.media_asset_id
+        where d.organization_id=${actor.organizationId} and d.conversation_id=${cmd.conversationId}
+          and d.id=${cmd.dispatchId??null} and d.status='entregado' and d.scope_kind='commercial'
+          and d.message_ids ? ${cmd.mensajeOrigenId} and m.id=any(${cmd.materiales}::text[])
+          and m.direction='in' and m.scope_kind='commercial' and m.type in ('image','document')
+          and archivo.fetch_status='available' order by m.id` : [];
+      if(cmd.materiales && (!cmd.consultaId || materiales.length!==new Set(cmd.materiales).size))
+        throw new ComercialError("material_consulta_no_acreditado",422);
+      const candidatas=await sql`select e.id,e.data,
+        case when aporte.fecha>ultima.created_at then 'en_revision' else coalesce(ultima.estado,'pendiente') end as estado,
+        ultima.created_at as respuesta_at
         from comercial_evento e left join lateral (
-          select coalesce(r.data->>'estado','resuelta') as estado from comercial_evento r
+          select coalesce(r.data->>'estado','resuelta') as estado,r.created_at from comercial_evento r
           where r.organization_id=e.organization_id and r.action='consulta_resolver' and r.data->>'consultaId'=e.id
           order by r.created_at desc,r.id desc limit 1
         ) ultima on true
+        left join lateral (select max(a.created_at) as fecha from comercial_evento a
+          where a.organization_id=e.organization_id and a.action='consulta_contexto'
+            and a.data->>'consultaId'=e.id and a.data->>'conversationId'=${cmd.conversationId}
+            and a.data->>'reanuda'='true') aporte on true
         where e.organization_id=${actor.organizationId} and e.action='consulta_interna'
           and e.data->>'contactoId'=${String(c.contact_id)}
           and e.data->>'conversationId'=${cmd.conversationId} and (e.data->>'mensajeOrigenId'=${cmd.mensajeOrigenId}
-          or (coalesce(ultima.estado,'pendiente')<>'resuelta' and e.data->>'proyecto'=${cmd.proyecto}
+          or e.id=${cmd.consultaId??null}
+          or ((coalesce(ultima.estado,'pendiente')<>'resuelta' or aporte.fecha>ultima.created_at) and e.data->>'proyecto'=${cmd.proyecto}
             and e.data->>'tipo'=${cmd.tipo}))`;
       const frasesOrigen=String(origen.text).split(/[.!?;]+/u).map(f=>f.trim()).filter(Boolean);
       const indiceAsunto=(fragmento:string)=>{
@@ -635,7 +655,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       const equivalentes=candidatas.filter(x=>x.data.consulta===cmd.consulta ||
         objetoEquivalente(String(x.data.consulta),cmd.consulta,String(origen.text)));
       const seleccionada=cmd.consultaId && candidatas.find(x=>x.id===cmd.consultaId &&
-        x.estado!=="resuelta" && x.data.proyecto===cmd.proyecto && x.data.tipo===cmd.tipo);
+        x.data.proyecto===cmd.proyecto && x.data.tipo===cmd.tipo);
       if(cmd.consultaId && (!seleccionada || (mismoOrigen && mismoOrigen.id!==cmd.consultaId)))
         throw new ComercialError("consulta_no_ampliable",422);
       if(!seleccionada && !mismoOrigen && equivalentes.length>1) throw new ComercialError("seleccionar_consulta",422);
@@ -655,19 +675,31 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
         const objetoOriginal=objetoConsulta(String(anterior.data.consulta));
         const aportes=[...objetoConsulta(String(origen.text))].filter(p=>!objetoOriginal.has(p));
         let ampliada=false;
-        if(!mismoOrigen && anterior.data.consulta!==cmd.consulta && (seleccionada ||
+        const reanuda=Boolean(seleccionada && ["resuelta","requiere_informacion"].includes(anterior.estado));
+        if(reanuda && (!anterior.respuesta_at || origen.created_at<=anterior.respuesta_at))
+          throw new ComercialError("aporte_anterior_a_respuesta",422);
+        if(!mismoOrigen && (materiales.length || anterior.data.consulta!==cmd.consulta) && (seleccionada ||
           (aportes.length && aportes.some(p=>objetoConsulta(cmd.consulta).has(p))))) {
           const evidencia={conversationId:cmd.conversationId,consultaId:anterior.id,
-            mensajeOrigenId:cmd.mensajeOrigenId,ampliacion:cmd.consulta};
+            mensajeOrigenId:cmd.mensajeOrigenId,ampliacion:cmd.consulta,
+            ...(reanuda && {reanuda:true}),
+            ...(materiales.length && {materiales:materiales.map(m=>m.id)})};
           const [guardada]=await sql`insert into comercial_evento(id,organization_id,actor,action,data)
             select ${randomUUID()},${actor.organizationId},${who},'consulta_contexto',${JSON.stringify(evidencia)}::text::jsonb
             where not exists(select 1 from comercial_evento where organization_id=${actor.organizationId} and action='consulta_contexto'
-            and data->>'consultaId'=${anterior.id} and data->>'mensajeOrigenId'=${cmd.mensajeOrigenId}) returning id`;
+            and data->>'consultaId'=${anterior.id} and data->>'conversationId'=${cmd.conversationId}
+            and (data->>'mensajeOrigenId'=${cmd.mensajeOrigenId} or
+              (data->>'ampliacion'=${cmd.consulta} and coalesce(data->'materiales','null'::jsonb)=${JSON.stringify(evidencia.materiales??null)}::jsonb
+                and created_at>coalesce(${anterior.respuesta_at??null}::timestamp,'-infinity')))) returning id`;
           ampliada=Boolean(guardada);
         }
-        if(permiso) await guardarPermisoAvisoConsulta(sql,actor.organizationId,who,cmd.conversationId,anterior.id,cmd.mensajeOrigenId,evidencia);
-        const existente={consultaId:anterior.id,proyecto:cmd.proyecto,estado:anterior.estado,
-          resultadoNegocio:ampliada && cmd.consultaId?'consulta_ampliada':'sin_cambios',...avisoResultado,...(permiso?{seguimientoSolicitado:true}:{})};
+        const nuevoPermiso=permiso && !reanuda;
+        if(nuevoPermiso) await guardarPermisoAvisoConsulta(sql,actor.organizationId,who,cmd.conversationId,anterior.id,cmd.mensajeOrigenId,evidencia);
+        const existente={consultaId:anterior.id,proyecto:cmd.proyecto,estado:reanuda && ampliada?"en_revision":anterior.estado,
+          ...(ampliada && materiales.length && {materialesVinculados:materiales.length}),
+          resultadoNegocio:ampliada && cmd.consultaId?'consulta_ampliada':'sin_cambios',
+          ...(evidencia && {avisoResultado:nuevoPermiso?"registrado":"no_acreditado"}),
+          ...(nuevoPermiso && {seguimientoSolicitado:true})};
         await sql`insert into comercial_reintento(organization_id,actor,key,hash,result)
           values(${actor.organizationId},${who},${cmd.requestKey},${hash},${JSON.stringify(existente)}::text::jsonb)`;
         return existente;

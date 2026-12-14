@@ -1,5 +1,6 @@
 import { and, eq } from "drizzle-orm";
-import { getDb, schema } from "@/lib/db";
+import { getDb, getSql, schema } from "@/lib/db";
+import { AMBITO_SEGUIMIENTO,evaluarSeguimiento } from "@/server/comercial/seguimiento";
 import { leerConfigDespacho } from "@/server/brains/config";
 import { construirDespachoWhatsAppDemo } from "@/server/demo-center/infra/whatsapp-dispatch";
 import { finalizarConPendientes } from "@/server/dispatch/transaccion";
@@ -17,6 +18,7 @@ import {
   mensajesAnotados,
   pasarAHumano,
   reintentarOCaducar,
+  reprogramarDespacho,
   renovarLease,
   tomarPendientes,
   type FilaDespacho,
@@ -168,6 +170,28 @@ async function procesar(fila: FilaDespacho): Promise<void> {
     if (resultado.ok) await marcarEntregado(fila);
     else if (resultado.reintentable) await reintentarOCaducar(fila, resultado.detalle);
     else await descartarDespacho(fila, resultado.detalle);
+    return;
+  }
+  if (fila.scopeKind===AMBITO_SEGUIMIENTO) {
+    const control=await getSql().begin(sql=>evaluarSeguimiento(sql,fila.id));
+    if(control.motivo || !control.datos || !control.vence) {
+      if(control.reprogramar) {
+        await reprogramarDespacho(fila,control.reprogramar,control.motivo??"horario");
+      } else {
+        await descartarDespacho(fila,control.motivo??"seguimiento_no_disponible");
+      }
+      return;
+    }
+    const evento=await construirEvento(fila);
+    if(!evento) { await descartarDespacho(fila,"seguimiento_sin_conversacion"); return; }
+    const resultado=await entregar({
+      ...evento,seguimiento:{...control.objetivo,
+        franja:control.datos.snapshot.slot,vence:control.vence.toISOString()},
+    },config);
+    if(!(await renovarLease(fila))) return;
+    if(resultado.ok) await marcarEntregado(fila);
+    else if(resultado.reintentable && fila.attempts<3) await reintentarOCaducar(fila,resultado.detalle);
+    else await descartarDespacho(fila,resultado.detalle);
     return;
   }
 

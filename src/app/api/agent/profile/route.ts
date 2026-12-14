@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { camposTextoPerfilAgente } from "@/lib/agent-profile-limits";
+import { seguimientoConfig, seguimientoInicial } from "@/lib/seguimiento-comercial";
+import { canConfigure } from "@/lib/auth/roles";
 import { apiError, parseBody, withAuth } from "@/lib/api";
 import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
@@ -34,6 +36,7 @@ export const GET = withAuth(async (session) => {
       instructions: p.instructions,
       escalationRules: p.escalationRules,
       greeting: p.greeting,
+      commercialFollowup: p.commercialFollowup ?? seguimientoInicial,
       // 034
       role: rolDe(p.role).clave,
       tools: herramientasEfectivas(p.tools),
@@ -53,6 +56,7 @@ const putSchema = z.object({
   tone: z.string().max(500).nullable().optional(),
   ...camposTextoPerfilAgente,
   greeting: z.string().max(1000).nullable().optional(),
+  commercialFollowup: seguimientoConfig.optional(),
   // 034 — Solo claves del catálogo; `escalar` se guarda siempre.
   tools: z
     .array(z.enum(CLAVES_HERRAMIENTA as [ClaveHerramienta, ...ClaveHerramienta[]]))
@@ -63,6 +67,7 @@ const putSchema = z.object({
 export const PUT = withAuth(async (session, req: Request) => {
   const body = await parseBody(req, putSchema);
   if (!body.ok) return body.response;
+  if (body.data.commercialFollowup && !canConfigure(session.role)) return apiError(403,"sin_permiso","Operación no permitida");
 
   // 036 — El interruptor decide si el CRM le despacha al cerebro. Encenderlo
   // sin un cerebro que conteste dejaría a los clientes sin respuesta creyendo

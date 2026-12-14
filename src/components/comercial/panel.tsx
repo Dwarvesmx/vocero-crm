@@ -42,6 +42,8 @@ type Evento = {id:string;cotizacion_id:string;action:string;actor:string;created
   estado_outbox?:string;estado_mensaje?:string;referencia_proveedor?:string;error_envio?:string};
 type Datos = { clipDisponible?: boolean; productos: Producto[]; cotizaciones: Cotizacion[]; pedidos: Pedido[]; eventos: Evento[];
   fichas?: RevisionFicha[]; consultas?: ConsultaComercial[];
+  seguimientos?: {id:string;conversationId:string;gestionId?:string;proyecto?:string;cotizacionId?:string;franja:number;status:string;resultado?:string;motivo?:string;
+    programadoEn:string;despacho?:string;entrega?:string}[];
   verificacion?: Comprobante[]; versiones: {version:number;snapshot:Snapshot}[] };
 const dinero = (n: number | null) => n === null ? "Pendiente" : new Intl.NumberFormat("es-MX",{style:"currency",currency:"MXN"}).format(n/100);
 const field = "w-full rounded-md border bg-background p-2 text-sm";
@@ -174,6 +176,22 @@ export function ComercialPanel({pedidoInicial,timezone}: {pedidoInicial?: string
         <label className="block text-sm">Estado de la cotización<select className={`${field} mt-1 h-11`} value={estadoCotizacion} onChange={e=>setEstadoCotizacion(e.target.value)}>
           <option value="">Todos los estados</option>{Object.entries(estadosCotizacion).map(([v,n])=><option key={v} value={v}>{n}</option>)}</select></label>
       </div>}
+      {navegacion.panel==="lista" && datos.seguimientos?.some(s=>s.gestionId) && <section className="space-y-2 rounded-xl border p-3">
+        <h3 className="font-semibold">Seguimientos de oportunidades</h3>
+        <ul className="space-y-2">
+          {datos.seguimientos.filter(s=>s.gestionId).map(s=><li key={s.id} className="flex flex-wrap items-center gap-2 text-sm">
+            <a className="underline" href={urlDeConversacion(s.conversationId)}>{s.proyecto??"Gestión comercial"}</a>
+            <span>{fechaCotizacion.format(new Date(s.programadoEn))}</span>
+            <span>{s.entrega==="delivered"||s.entrega==="read" ? "Entrega confirmada" : s.despacho??s.resultado??s.status}</span>
+            {s.motivo && <span>{s.motivo}</span>}
+            {["pendiente","en_vuelo","entregado"].includes(s.status) && !["completado","iniciado","incierto","cancelado","fallido"].includes(s.despacho??"") &&
+              s.resultado!=="seguimiento_omitido" && <Button type="button" variant="outline" disabled={busy}
+                onClick={()=>enviar({action:"suspender_seguimiento",gestionId:s.gestionId,conversationId:s.conversationId})}>
+                Suspender pendientes
+              </Button>}
+          </li>)}
+        </ul>
+      </section>}
       {datos.cotizaciones.length>0 && navegacion.panel==='lista' && !datos.cotizaciones.some(coincideCotizacion) && <p>No hay cotizaciones que coincidan.</p>}
       {datos.cotizaciones.length===0 && navegacion.panel!=='nueva' && <p>No hay cotizaciones todavía.</p>}
       {datos.cotizaciones.map(q=><article hidden={navegacion.panel==='nueva'||(navegacion.panel==='editar'&&navegacion.seleccion!==q.id)||(navegacion.panel==='lista'&&!coincideCotizacion(q))} className="min-w-0 space-y-3 rounded-xl border bg-card p-3 sm:p-4" key={q.id}>
@@ -198,6 +216,21 @@ export function ComercialPanel({pedidoInicial,timezone}: {pedidoInicial?: string
         <h3 className="font-semibold">Acciones de la versión</h3>
         <p>Aviso por WhatsApp {q.consentimiento?.registrado ? 'autorizado por el cliente' : 'sin consentimiento ordinario confirmado'}.</p>
         {q.aviso && <p>Estado del aviso: {q.aviso.estado}.</p>}
+        {datos.seguimientos?.some(s=>s.cotizacionId===q.id) && <section className="space-y-2">
+          <h4 className="font-medium">Seguimiento comercial</h4>
+          <ul className="space-y-1 text-sm">
+            {datos.seguimientos.filter(s=>s.cotizacionId===q.id).map(s=><li key={s.programadoEn+':'+s.franja}>
+              {s.franja===1 ? "Primer seguimiento" : "Último seguimiento"} · {fechaCotizacion.format(new Date(s.programadoEn))}
+              {" · "}{s.despacho==='completado' ? (s.entrega==='delivered'||s.entrega==='read' ? "Entrega confirmada" : "Aceptado por el proveedor") : s.despacho??s.resultado??s.status}
+              {s.motivo && " · "+s.motivo}
+            </li>)}
+          </ul>
+          {datos.seguimientos.some(s=>s.cotizacionId===q.id && !["completado","incierto","cancelado","fallido"].includes(s.despacho??"") &&
+            !["descartado","caducado"].includes(s.status) && s.resultado!=="seguimiento_omitido") &&
+            <Button type="button" variant="outline" disabled={busy} onClick={()=>enviar({
+              action:"suspender_seguimiento",cotizacionId:q.id,conversationId:q.conversation_id,
+            })}>Suspender seguimientos pendientes</Button>}
+        </section>}
         {detalle?.eventos.filter(e=>e.cotizacion_id===q.id && e.action==='aviso_aprobacion' && e.data?.version===q.version)
           .map(e=><p key={e.id}>Evento {e.id} · {e.estado_outbox ?? 'sin trabajo de salida'}{e.estado_mensaje && ' · ' + e.estado_mensaje}
             {e.referencia_proveedor && ' · referencia Zernio ' + e.referencia_proveedor}

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { guardarConfiguracionAgente } from "@/lib/agent-save";
 import { MAX_INSTRUCCIONES_AGENTE, MAX_ESCALAMIENTO_AGENTE } from "@/lib/agent-profile-limits";
+import { seguimientoInicial, type SeguimientoConfig } from "@/lib/seguimiento-comercial";
 import { Plus, Sparkles, Trash2 } from "lucide-react";
 import { KbDocuments } from "@/components/agent/kb-documents";
 import { BrainStatusCard } from "@/components/agent/brain-status-card";
@@ -28,6 +29,7 @@ type Profile = {
   instructions: string | null;
   escalationRules: string | null;
   greeting: string | null;
+  commercialFollowup?: SeguimientoConfig;
   /** 034 */
   role: string;
   tools: ClaveHerramienta[];
@@ -243,6 +245,7 @@ export function AgentClient() {
           onPreset={() => void cargarPreset()}
         />
         <ProfileSection key={presetRevision} profile={profile} onSave={saveProfile} onDirty={setProfileDirty} saving={saving} />
+        <SeguimientoSection config={profile.commercialFollowup??seguimientoInicial} guardar={saveProfile} saving={saving} />
         <KbSection entries={entries} kbSize={kbSize} onChanged={() => void refetch()} onDirty={setKbDirty} />
         <KbDocuments onDirty={setDocumentDirty} />
       </div>
@@ -313,6 +316,36 @@ function RolSection({
       </CardContent>
     </Card>
   );
+}
+
+function SeguimientoSection({config,guardar,saving}:{
+  config:SeguimientoConfig;guardar:(p:Partial<Profile>)=>Promise<boolean>;saving:boolean;
+}) {
+  const [form,setForm]=useState(config);
+  return <Card>
+    <CardHeader><CardTitle>Seguimiento comercial por WhatsApp</CardTitle></CardHeader>
+    <CardContent className="space-y-3">
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={form.habilitado} onChange={e=>setForm({...form,habilitado:e.target.checked})}/>
+        Habilitar seguimientos autorizados
+      </label>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={form.soloPiloto??false} onChange={e=>setForm({...form,soloPiloto:e.target.checked})}/>
+        Limitar a los contactos de prueba autorizados en Nea
+      </label>
+      <div className="grid gap-2 sm:grid-cols-3">
+        <label>Primer seguimiento (horas)<Input type="number" step="any" min="0" max="24" value={form.primero}
+          onChange={e=>setForm({...form,primero:Number(e.target.value)})}/></label>
+        <label>Último seguimiento (horas)<Input type="number" step="any" min="0" max="24" value={form.segundo}
+          onChange={e=>setForm({...form,segundo:Number(e.target.value)})}/></label>
+        <label>Máximo por episodio<select className="block rounded border px-2 py-1" value={form.maximo}
+          onChange={e=>setForm({...form,maximo:Number(e.target.value)})}><option>1</option><option>2</option></select></label>
+      </div>
+      <p className="text-sm text-muted-foreground">Las horas se cuentan desde el último mensaje del cliente. Se aplican el horario de Agenda y la ventana de WhatsApp.</p>
+      <Button disabled={saving || JSON.stringify(form)===JSON.stringify(config)}
+        onClick={()=>void guardar({commercialFollowup:form})}>Guardar seguimiento</Button>
+    </CardContent>
+  </Card>;
 }
 
 function ProfileSection({

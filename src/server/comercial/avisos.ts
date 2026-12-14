@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getSql } from "@/lib/db";
 import type { Snapshot } from "./contracts";
 import { folioVisible } from "./folio";
-import { revocacionPosterior } from "./revocacion";
+import { procedenciaPermisoAprobacion, revocacionPosterior } from "./revocacion";
 import conciliacion from "./catalogo-conciliacion-v3.json";
 
 const moneda = new Intl.NumberFormat("es-MX", {
@@ -90,8 +90,9 @@ export async function prepararAvisosComerciales() {
       const [permiso] = await sql`select 1 from comercial_evento a join message m
         on m.id=a.data->>'mensajeAvisoId' and m.organization_id=a.organization_id
         where a.organization_id=${e.organization_id} and a.cotizacion_id=${e.cotizacion_id}
-          and a.action='solicitar_aprobacion' and a.data->>'version'=${String(e.data.version)}
+          and a.action='solicitar_aprobacion' and a.data->>'conversationId'=${e.data.conversationId}
           and m.conversation_id=${e.data.conversationId} and m.direction='in' and m.scope_kind='commercial'
+          and ${procedenciaPermisoAprobacion(sql)}
           and not ${revocacionPosterior(sql)}
           and not exists(select 1 from comercial_evento pausa where pausa.organization_id=a.organization_id
             and pausa.cotizacion_id=a.cotizacion_id and pausa.action='continuidad_propuesta'
@@ -151,21 +152,21 @@ export async function motivoBloqueoAviso(id:string) {
     when not exists(select 1 from comercial_evento a join message m on m.organization_id=a.organization_id
       and m.id=a.data->>'mensajeAvisoId' and m.conversation_id=c.id and m.direction='in' and m.scope_kind='commercial'
       where a.organization_id=e.organization_id and a.cotizacion_id=e.cotizacion_id and a.action='solicitar_aprobacion'
-        and a.data->>'version'=e.data->>'version' and not ${revocacionPosterior(sql)}
+        and a.data->>'conversationId'=c.id and ${procedenciaPermisoAprobacion(sql)} and not ${revocacionPosterior(sql)}
         and not exists(select 1 from comercial_evento pausa where pausa.organization_id=e.organization_id
           and pausa.cotizacion_id=e.cotizacion_id and pausa.action='continuidad_propuesta'
           and pausa.data->>'operacion'='posponer' and pausa.created_at>=m.created_at))
         then case when exists(select 1 from comercial_evento a join message m on m.organization_id=a.organization_id
           and m.id=a.data->>'mensajeAvisoId' and m.conversation_id=c.id and m.direction='in' and m.scope_kind='commercial'
           where a.organization_id=e.organization_id and a.cotizacion_id=e.cotizacion_id and a.action='solicitar_aprobacion'
-            and a.data->>'version'=e.data->>'version' and ${revocacionPosterior(sql)})
+            and a.data->>'conversationId'=c.id and ${procedenciaPermisoAprobacion(sql)} and ${revocacionPosterior(sql)})
           then 'permiso_aviso_revocado' else 'consentimiento_no_acreditado' end
     when exists(select 1 from comercial_evento a join message m on m.organization_id=a.organization_id
       and m.id=a.data->>'mensajeAvisoId' and m.conversation_id=c.id and m.direction='in' and m.scope_kind='commercial'
       join message nuevo on nuevo.organization_id=m.organization_id and nuevo.conversation_id=m.conversation_id
         and nuevo.direction='in' and nuevo.scope_kind='commercial' and nuevo.created_at>m.created_at
       where a.organization_id=e.organization_id and a.cotizacion_id=e.cotizacion_id and a.action='solicitar_aprobacion'
-        and a.data->>'version'=e.data->>'version' and a.data ? 'decisionContextual'
+        and a.data->>'conversationId'=c.id and a.data ? 'decisionContextual' and ${procedenciaPermisoAprobacion(sql)}
         and not ${revocacionPosterior(sql)}
         and not exists(select 1 from dispatch d join zernio_whatsapp_outbox respuesta
           on respuesta.organization_id=d.organization_id and respuesta.conversation_id=d.conversation_id

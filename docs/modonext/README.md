@@ -1,5 +1,9 @@
 # ModoNext — índice maestro Vocero / Nea
 
+LUK-AS02 en DEV. El seguimiento por gestión comienza durante el asesoramiento y conserva su autorización y episodio al avanzar hacia cotización. Los despachos diferidos reutilizan la cola existente y respetan vigencia, cupo y ventana. La migración sigue siendo 0050. La validación focalizada con el modelo y la publicación coordinada están pendientes.
+
+LUK-AS02 en DEV. La autorización de aviso de aprobación conserva su alcance al cambiar de versión dentro de la misma cotización. El seguimiento por inactividad de propuestas aprobadas reutiliza las colas de Vocero y Nea y la entrega de Zernio. La programación se administra en Vocero y está deshabilitada por defecto. La migración aditiva es `0050_seguimiento_comercial.sql`. Los escenarios de DEV usan PostgreSQL y transporte simulado. Publicación y aceptación por WhatsApp pendientes.
+
 2026-12-13 · LUK-AS02 en DEV. El aviso de aprobación comparte el contrato de decisiones contextuales y conserva la cotización, su versión, el mensaje original y la entrega de la pregunta. El despachador vuelve a comprobar revocación, ventana e identidad. Se amplió el perfil a 24,000 unidades UTF-16 y la descripción de consultas internas a 2,400. Los turnos comerciales prescinden del cierre por relleno. No se requiere migración nueva. La aceptación por WhatsApp permanece pendiente.
 
 2026-12-10 · LUK-AS02 en DEV. Vocero conserva los hechos acreditados de lotes mixtos y prioriza presupuesto y flexibilidad con su proyecto y fecha de confirmación. Nea conserva la prioridad, los recibos independientes y la trazabilidad por turno. Se validaron con Sol Medium un retorno desde ECP y una consulta autorizada en PostgreSQL aislado. Aceptación comercial por WhatsApp pendiente.

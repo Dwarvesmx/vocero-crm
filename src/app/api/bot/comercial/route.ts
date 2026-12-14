@@ -5,6 +5,7 @@ import { getSql } from "@/lib/db";
 import { ComercialError, comandoSchema, type Actor } from "@/server/comercial/contracts";
 import { comercialEjecutar, comercialEnabled, comercialLeer, comercialLeerVersionAprobada } from "@/server/comercial/service";
 import { comercialError } from "@/server/comercial/http";
+import { evaluarSeguimiento } from "@/server/comercial/seguimiento";
 export const dynamic = "force-dynamic";
 const camposDeTraza = new Set(["action", "requestKey", "conversationId", "cotizacionId", "version",
   "propuesta", "conceptos", "productoId", "cantidad", "baseId", "cobertura", "inicioMes", "pendientes",
@@ -30,7 +31,34 @@ export async function GET(req: Request) {
   const url = new URL(req.url); const conversationId = url.searchParams.get("conversationId") ?? "";
   const actor = await guard(req,conversationId); if (actor instanceof Response) return actor;
   // Ningún parámetro permite elegir otro espacio u organización.
-  if ([...url.searchParams.keys()].some(k => !["conversationId","cotizacionId","version"].includes(k))) return apiError(422,"invalid_scope","Ámbito inválido");
+  if ([...url.searchParams.keys()].some(k => !["conversationId","cotizacionId","version","seguimientoId"].includes(k))) return apiError(422,"invalid_scope","Ámbito inválido");
+  const seguimientoId=url.searchParams.get("seguimientoId");
+  if(seguimientoId) {
+    const validacion=await getSql().begin(async sql=>{
+      const [fila]=await sql`select status,snapshot from dispatch where id=${seguimientoId}
+        and organization_id=${actor.organizationId} and conversation_id=${conversationId}
+        and scope_kind='commercial_followup'`;
+      if(!fila || !["en_vuelo","entregado"].includes(fila.status)) return {activo:false};
+      if(fila.snapshot.resultado) return {activo:false,resultado:fila.snapshot.resultado};
+      const x=await evaluarSeguimiento(sql,seguimientoId);
+      const historial=x.motivo ? [] : await sql`select direction as direccion,text as texto from
+        (select direction,text,created_at,id from message where organization_id=${actor.organizationId}
+          and conversation_id=${conversationId} and scope_kind='commercial' and text is not null
+          and (direction='in' or status in ('sent','delivered','read'))
+          order by created_at desc,id desc limit 20) ultimos order by created_at,id`;
+      const [anterior]=!x.motivo && fila.snapshot.slot===2 ? await sql`select coalesce(j.status,d.snapshot->>'resultado',d.status) as estado,
+        m.status as entrega,case when j.status='completado' then m.text end as texto
+        from dispatch d left join zernio_whatsapp_outbox j on j.organization_id=d.organization_id
+          and j.source_dispatch_id=d.id and j.request_key='comercial-seguimiento:'||d.id
+        left join message m on m.organization_id=j.organization_id and m.id=j.message_id
+        where d.organization_id=${actor.organizationId} and d.conversation_id=${conversationId}
+          and d.scope_kind='commercial_followup' and d.snapshot->>'mensajeId'=${String(fila.snapshot.mensajeId)}
+          and d.snapshot->>'slot'='1'` : [];
+      return {activo:x.motivo===null,motivo:x.motivo,cotizacionId:x.objetivo?.cotizacionId,gestionId:x.objetivo?.gestionId,
+        proyecto:x.objetivo?.proyecto,etapa:x.objetivo?.etapa,version:x.objetivo?.version,soloPiloto:fila.snapshot.soloPiloto===true,historial,anterior};
+    });
+    return Response.json(validacion);
+  }
   const version = url.searchParams.get("version");
   if (version !== null) {
     const cotizacionId = url.searchParams.get("cotizacionId");

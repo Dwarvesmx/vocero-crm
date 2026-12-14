@@ -235,7 +235,7 @@ export async function construirEvento(
     .limit(1);
   if (!contact) return null;
 
-  const messages = await rafagaDe(
+  const messages = fila.scopeKind==="commercial_followup" ? [] : await rafagaDe(
     fila.organizationId,
     conv.id,
     fila.messageIds ?? []

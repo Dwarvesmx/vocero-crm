@@ -5,12 +5,14 @@ type Oferta = Extract<Comando,{action:"decision_ofrecer"}>;
 type Respuesta = Extract<Comando,{action:"decision_responder"}>;
 type Revocacion = Extract<Comando,{action:"decision_revocar_aviso"}>;
 type Autorizacion = Extract<Comando,{action:"decision_autorizar_aviso"}>;
+type Programacion = Extract<Comando,{action:"decision_programar_seguimiento"}>;
 type Ambito = { org:string; hilo:string; contacto:string };
 
 export async function leerDecisiones(sql:TransactionSql,a:Ambito) {
   return sql`select e.id as "decisionId",q.id as "consultaId",c.id as "cotizacionId",c.version,
-    coalesce(q.data->>'proyecto',propuesta.nombre) as proyecto,
-    e.data->>'pregunta' as pregunta,e.data->>'operacion' as operacion,salida.id as "mensajePreguntaId"
+    coalesce(q.data->>'proyecto',propuesta.nombre,e.data->>'proyecto') as proyecto,
+    e.data->>'pregunta' as pregunta,e.data->>'operacion' as operacion,
+    coalesce((e.data->'seguimientoGestion')='true'::jsonb,false) as "seguimientoGestion",salida.id as "mensajePreguntaId"
     from comercial_evento e left join comercial_evento q on q.organization_id=e.organization_id
       and q.id=e.data->>'consultaId' and q.action='consulta_interna'
       and q.data->>'conversationId'=${a.hilo} and q.data->>'contactoId'=${a.contacto}
@@ -28,7 +30,8 @@ export async function leerDecisiones(sql:TransactionSql,a:Ambito) {
       and e.data->>'contactoId'=${a.contacto}
       and ((e.data->>'operacion'='aviso_resolucion' and q.id is not null)
         or (e.data->>'operacion' in ('aviso_aprobacion','posponer_propuesta') and c.estado in ('pendiente','aprobada'))
-        or (e.data->>'operacion'='retomar_propuesta' and c.estado='pospuesta'))
+        or (e.data->>'operacion'='retomar_propuesta' and c.estado='pospuesta')
+        or (e.data->>'operacion'='seguimiento_gestion' and e.data->>'proyecto' is not null))
       and salida.created_at>=e.created_at and salida.created_at>clock_timestamp()-interval '24 hours'
       and right(rtrim(salida.text),length(e.data->>'pregunta'))=e.data->>'pregunta'
       and not exists(select 1 from message otra where otra.organization_id=salida.organization_id
@@ -55,7 +58,12 @@ export async function cotizacionAviso(sql:TransactionSql,a:Ambito,id:string,vers
 }
 
 export async function ofrecerDecision(sql:TransactionSql,a:Ambito,cmd:Oferta) {
-  if(cmd.operacion==="aviso_resolucion") {
+  if(cmd.seguimientoGestion && cmd.operacion!=="aviso_aprobacion") throw new ComercialError("decision_sin_objeto",422);
+  if(cmd.operacion==="seguimiento_gestion") {
+    if(!cmd.proyecto || cmd.cotizacionId || cmd.version || cmd.consultaId) throw new ComercialError("decision_sin_objeto",422);
+  } else if(cmd.proyecto) {
+    throw new ComercialError("decision_sin_objeto",422);
+  } else if(cmd.operacion==="aviso_resolucion") {
     if(!cmd.consultaId || cmd.cotizacionId || cmd.version) throw new ComercialError("decision_sin_objeto",422);
     await consulta(sql,a,cmd.consultaId);
   } else {
@@ -72,7 +80,7 @@ export async function ofrecerDecision(sql:TransactionSql,a:Ambito,cmd:Oferta) {
   if(anterior) throw new ComercialError("decision_ya_ofrecida");
 }
 
-export async function origenDecision(sql:TransactionSql,a:Ambito,cmd:Respuesta|Revocacion|Autorizacion) {
+export async function origenDecision(sql:TransactionSql,a:Ambito,cmd:Respuesta|Revocacion|Autorizacion|Programacion) {
   const [m]=await sql`select m.id,m.text,m.created_at,d.message_ids,rafaga.hasta,rafaga.antes from dispatch d join message m
     on m.organization_id=d.organization_id and m.conversation_id=d.conversation_id and m.id=${cmd.mensajeOrigenId}
     join conversation c on c.organization_id=m.organization_id and c.id=m.conversation_id
@@ -113,7 +121,7 @@ export async function responderDecision(sql:TransactionSql,a:Ambito,cmd:Respuest
         and otro.created_at>j.updated_at
         -- Una entrada futura nunca cancela por sí sola una autorización de
         -- aviso. El despachador espera su respuesta antes de enviar.
-        and (${objeto.operacion} not in ('aviso_resolucion','aviso_aprobacion') or otro.created_at<=entrada.created_at)
+        and (${objeto.operacion} not in ('aviso_resolucion','aviso_aprobacion','seguimiento_gestion') or otro.created_at<=entrada.created_at)
         and not (${JSON.stringify(m.message_ids)}::jsonb ? otro.id))`;
   if(!vinculo) throw new ComercialError("decision_fuera_de_contexto",422);
   return objeto;
@@ -134,7 +142,7 @@ export async function autorizarAvisoDirecto(sql:TransactionSql,a:Ambito,cmd:Auto
   await comprobarObjetoAviso(sql,a,cmd.consultaId,cmd.mensajeOrigenId);
   // Si el texto responde a una pregunta de aviso vigente, solo ese objeto puede
   // producir el permiso. El camino contextual conserva la pregunta de origen.
-  if((await leerDecisiones(sql,a)).some(d=>["aviso_resolucion","aviso_aprobacion"].includes(d.operacion)))
+  if((await leerDecisiones(sql,a)).some(d=>["aviso_resolucion","aviso_aprobacion","seguimiento_gestion"].includes(d.operacion)))
     throw new ComercialError("usar_decision_ofrecida",422);
   const [existente]=await sql`select 1 from comercial_evento where organization_id=${a.org}
     and action='consulta_seguimiento' and data->>'conversationId'=${a.hilo}

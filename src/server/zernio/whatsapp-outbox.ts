@@ -1,6 +1,7 @@
 import { caducarDemosConversacionales } from "@/server/demo-center/infra/whatsapp-lifecycle";
 import { motivoBloqueoCobro } from "@/server/comercial/clip/cobro";
 import { prepararAvisosComerciales, motivoBloqueoAviso } from "@/server/comercial/avisos";
+import { iniciarSeguimiento } from "@/server/comercial/seguimiento";
 import { prepararAvisosResolucion, motivoBloqueoResolucion } from "@/server/comercial/consultas";
 import { and, eq, lte, or, sql } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
@@ -126,7 +127,7 @@ export async function encolarEnvioWhatsAppZernio(input: {
 }
 
 function propietario(job: Job) {
-  return and(eq(schema.zernioWhatsappOutbox.id, job.id), eq(schema.zernioWhatsappOutbox.status, "procesando"), eq(schema.zernioWhatsappOutbox.attempts, job.attempts));
+  return and(eq(schema.zernioWhatsappOutbox.id, job.id), eq(schema.zernioWhatsappOutbox.status, job.status), eq(schema.zernioWhatsappOutbox.attempts, job.attempts));
 }
 async function cancelarSalida(job:Job, motivo:string) {
   await getDb().transaction(async tx => {
@@ -151,7 +152,8 @@ async function aplazarAvisoPago(job: Job, motivo: string) {
 export async function procesarEnvioZernioReservado(job: Job) {
   const db = getDb();
   const resolucion = job.requestKey.startsWith("comercial-resolucion:");
-  const aviso = resolucion || job.requestKey.startsWith('comercial-aviso:');
+  const seguimiento = job.requestKey.startsWith("comercial-seguimiento:");
+  const aviso = resolucion || seguimiento || job.requestKey.startsWith('comercial-aviso:');
   try {
     const pago = job.requestKey.startsWith("comercial-pago:") ? await rutaAvisoPago(job) : null;
     const bloqueo = job.requestKey.startsWith("comercial-clip:") ? await motivoBloqueoCobro(job) :
@@ -176,16 +178,21 @@ export async function procesarEnvioZernioReservado(job: Job) {
       const [vigente] = await db.select({id:schema.zernioWhatsappOutbox.id})
         .from(schema.zernioWhatsappOutbox).where(propietario(job)).limit(1);
       if (!vigente) return;
-      const motivo = resolucion ? await motivoBloqueoResolucion(job) : await motivoBloqueoAviso(job.id);
-      if (motivo==="decision_entrante_pendiente") {
+      const control = seguimiento ? await iniciarSeguimiento(job) : null;
+      const motivo = control ? control.motivo : resolucion ? await motivoBloqueoResolucion(job) : await motivoBloqueoAviso(job.id);
+      if (motivo==="decision_entrante_pendiente" || control?.reprogramar) {
         await db.update(schema.zernioWhatsappOutbox).set({status:"pendiente",leasedUntil:null,
-          attempts:Math.max(0,job.attempts-1),notBefore:new Date(Date.now()+10_000),updatedAt:new Date()})
+          attempts:Math.max(0,job.attempts-1),notBefore:control?.reprogramar??new Date(Date.now()+10_000),updatedAt:new Date()})
           .where(propietario(job));
         return;
       }
       if (motivo) {
         await cancelarSalida(job,motivo);
         return;
+      }
+      if (control) {
+        if (!control.iniciado) return;
+        job = {...job,status:"iniciado"};
       }
     }
     const destino = { token: cred.token, cuentaAutorizada: job.accountRef, conversationId: job.threadRef };
@@ -226,7 +233,7 @@ export async function procesarEnvioZernioReservado(job: Job) {
     const status = error instanceof MetaApiError ? error.status : 0;
     const { retry, demoraMs } = politicaEnvioZernio(status, job.attempts, Date.now() - job.createdAt.getTime());
     const marcado = await db.transaction(async (tx) => {
-      const incierto=(aviso && (status===0 || status===408 || status>=500)) ||
+      const incierto=(aviso && (!seguimiento || job.status==="iniciado") && (status===0 || status===408 || status>=500)) ||
         (error instanceof MetaApiError && error.type === "nota_incierta");
       const [updated] = await tx.update(schema.zernioWhatsappOutbox).set({ status: incierto ? 'incierto' : retry ? "pendiente" : "fallido", leasedUntil: null,
         notBefore: new Date(Date.now() + demoraMs), updatedAt: new Date() })

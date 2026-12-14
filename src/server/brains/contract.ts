@@ -78,6 +78,7 @@ export type EventoDespacho = {
   messages: MensajeDelEvento[];
   firstMessageAt: string;
   lastMessageAt: string;
+  seguimiento?: {cotizacionId?:string;gestionId?:string;franja:number;vence:string};
 };
 
 /** Lo que hace falta saber de un mensaje para meterlo al evento. */

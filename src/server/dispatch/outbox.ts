@@ -358,6 +358,13 @@ export async function descartarDespacho(
     .where(propietario(fila));
 }
 
+export async function reprogramarDespacho(fila:FilaDespacho,fecha:Date,detalle:string) {
+  await getDb().update(schema.dispatch).set({
+    status:"pendiente",notBefore:fecha,leasedUntil:null,lastError:detalle,
+    attempts:Math.max(0,fila.attempts-1),updatedAt:new Date(),
+  }).where(propietario(fila));
+}
+
 /**
  * El cerebro no pudo recibir el turno: la conversación pasa a un humano.
  *

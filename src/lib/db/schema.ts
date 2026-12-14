@@ -854,6 +854,7 @@ export const agentProfile = pgTable(
     name: text("name").notNull().default("Asistente"),
     tone: text("tone"),
     instructions: text("instructions"),
+    commercialFollowup: jsonb("commercial_followup"),
     escalationRules: text("escalation_rules"),
     greeting: text("greeting"),
     /** 034 — El rol del agente (`src/lib/agent-roles.ts`). */
@@ -1463,7 +1464,7 @@ export const dispatch = pgTable(
     foreignKey({ name: "dispatch_demo_session_fk", columns: [t.organizationId,t.conversationId,t.demoSessionId],
       foreignColumns: [demoSession.organizationId,demoSession.conversationId,demoSession.id] }).onDelete("restrict"),
     check("dispatch_demo_scope_ck", sql`(${t.scopeKind} = 'demo' and ${t.demoSessionId} is not null and ${t.routeGeneration} > 0)
-      or (${t.scopeKind} in ('commercial') and ${t.demoSessionId} is null)`),
+      or (${t.scopeKind} in ('commercial','commercial_followup') and ${t.demoSessionId} is null)`),
     /**
      * La pieza central de esta tabla: como máximo UN despacho vivo por
      * conversación. De aquí salen el agrupado de ráfagas y el orden, y

@@ -27,7 +27,7 @@ export async function leerDecisiones(sql:TransactionSql,a:Ambito) {
     where e.organization_id=${a.org} and e.action='decision_ofrecer' and e.data->>'conversationId'=${a.hilo}
       and e.data->>'contactoId'=${a.contacto}
       and ((e.data->>'operacion'='aviso_resolucion' and q.id is not null)
-        or (e.data->>'operacion'='posponer_propuesta' and c.estado in ('pendiente','aprobada'))
+        or (e.data->>'operacion' in ('aviso_aprobacion','posponer_propuesta') and c.estado in ('pendiente','aprobada'))
         or (e.data->>'operacion'='retomar_propuesta' and c.estado='pospuesta'))
       and salida.created_at>=e.created_at and salida.created_at>clock_timestamp()-interval '24 hours'
       and right(rtrim(salida.text),length(e.data->>'pregunta'))=e.data->>'pregunta'
@@ -47,15 +47,21 @@ async function consulta(sql:TransactionSql,a:Ambito,id:string) {
   if(!q) throw new ComercialError("consulta_no_encontrada",404);
 }
 
+export async function cotizacionAviso(sql:TransactionSql,a:Ambito,id:string,version:number) {
+  const [q]=await sql`select estado from comercial_cotizacion where organization_id=${a.org}
+    and id=${id} and conversation_id=${a.hilo} and contact_id=${a.contacto} and version=${version}`;
+  if(!q) throw new ComercialError("decision_no_vigente",422);
+  return q;
+}
+
 export async function ofrecerDecision(sql:TransactionSql,a:Ambito,cmd:Oferta) {
   if(cmd.operacion==="aviso_resolucion") {
     if(!cmd.consultaId || cmd.cotizacionId || cmd.version) throw new ComercialError("decision_sin_objeto",422);
     await consulta(sql,a,cmd.consultaId);
   } else {
     if(!cmd.cotizacionId || !cmd.version || cmd.consultaId) throw new ComercialError("decision_sin_objeto",422);
-    const [propuesta]=await sql`select estado from comercial_cotizacion where organization_id=${a.org}
-      and id=${cmd.cotizacionId} and conversation_id=${a.hilo} and contact_id=${a.contacto} and version=${cmd.version}`;
-    if(!propuesta || (cmd.operacion==="retomar_propuesta" ? propuesta.estado!=="pospuesta" :
+    const propuesta=await cotizacionAviso(sql,a,cmd.cotizacionId,cmd.version);
+    if((cmd.operacion==="retomar_propuesta" ? propuesta.estado!=="pospuesta" :
       !["pendiente","aprobada"].includes(propuesta.estado))) throw new ComercialError("decision_no_vigente",422);
   }
   const [despacho]=await sql`select id from dispatch where organization_id=${a.org} and conversation_id=${a.hilo}
@@ -66,7 +72,7 @@ export async function ofrecerDecision(sql:TransactionSql,a:Ambito,cmd:Oferta) {
   if(anterior) throw new ComercialError("decision_ya_ofrecida");
 }
 
-async function origenDecision(sql:TransactionSql,a:Ambito,cmd:Respuesta|Revocacion|Autorizacion) {
+export async function origenDecision(sql:TransactionSql,a:Ambito,cmd:Respuesta|Revocacion|Autorizacion) {
   const [m]=await sql`select m.id,m.text,m.created_at,d.message_ids,rafaga.hasta,rafaga.antes from dispatch d join message m
     on m.organization_id=d.organization_id and m.conversation_id=d.conversation_id and m.id=${cmd.mensajeOrigenId}
     join conversation c on c.organization_id=m.organization_id and c.id=m.conversation_id
@@ -107,7 +113,7 @@ export async function responderDecision(sql:TransactionSql,a:Ambito,cmd:Respuest
         and otro.created_at>j.updated_at
         -- Una entrada futura nunca cancela por sí sola una autorización de
         -- aviso. El despachador espera su respuesta antes de enviar.
-        and (${objeto.operacion} <> 'aviso_resolucion' or otro.created_at<=entrada.created_at)
+        and (${objeto.operacion} not in ('aviso_resolucion','aviso_aprobacion') or otro.created_at<=entrada.created_at)
         and not (${JSON.stringify(m.message_ids)}::jsonb ? otro.id))`;
   if(!vinculo) throw new ComercialError("decision_fuera_de_contexto",422);
   return objeto;
@@ -115,18 +121,20 @@ export async function responderDecision(sql:TransactionSql,a:Ambito,cmd:Respuest
 
 export async function comprobarObjetoAviso(sql:TransactionSql,a:Ambito,id:string,mensajeId:string) {
   const [anterior]=await sql`select data->>'consultaId' as id from comercial_evento where organization_id=${a.org}
-    and action='consulta_seguimiento' and data->>'conversationId'=${a.hilo} and data->>'mensajeOrigenId'=${mensajeId}
-    and data->>'consultaId' is distinct from ${id}`;
+    and data->>'conversationId'=${a.hilo} and (
+      (action='consulta_seguimiento' and data->>'mensajeOrigenId'=${mensajeId} and data->>'consultaId' is distinct from ${id})
+      or (action='solicitar_aprobacion' and data->>'mensajeAvisoId'=${mensajeId}))`;
   if(anterior) throw new ComercialError("evidencia_de_otra_consulta",422);
 }
 
 export async function autorizarAvisoDirecto(sql:TransactionSql,a:Ambito,cmd:Autorizacion) {
+  if(!cmd.consultaId) throw new ComercialError("decision_sin_objeto",422);
   await consulta(sql,a,cmd.consultaId);
   await origenDecision(sql,a,cmd);
   await comprobarObjetoAviso(sql,a,cmd.consultaId,cmd.mensajeOrigenId);
   // Si el texto responde a una pregunta de aviso vigente, solo ese objeto puede
   // producir el permiso. El camino contextual conserva la pregunta de origen.
-  if((await leerDecisiones(sql,a)).some(d=>d.operacion==="aviso_resolucion"))
+  if((await leerDecisiones(sql,a)).some(d=>["aviso_resolucion","aviso_aprobacion"].includes(d.operacion)))
     throw new ComercialError("usar_decision_ofrecida",422);
   const [existente]=await sql`select 1 from comercial_evento where organization_id=${a.org}
     and action='consulta_seguimiento' and data->>'conversationId'=${a.hilo}
@@ -135,6 +143,7 @@ export async function autorizarAvisoDirecto(sql:TransactionSql,a:Ambito,cmd:Auto
 }
 
 export async function revocarDecision(sql:TransactionSql,a:Ambito,cmd:Revocacion) {
+  if(!cmd.consultaId) throw new ComercialError("decision_sin_objeto",422);
   await consulta(sql,a,cmd.consultaId);
   const m=await origenDecision(sql,a,cmd);
   const [previa]=await sql`select 1 from comercial_evento where organization_id=${a.org}

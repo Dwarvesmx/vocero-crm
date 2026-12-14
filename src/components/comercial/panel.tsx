@@ -10,9 +10,9 @@ import { urlDeConversacion } from "@/lib/avisos-sistema";
 import type { Comando, Producto, Propuesta, Snapshot } from "@/server/comercial/contracts";
 import { CatalogoEditor, ResumenFicha, importeFicha } from "./catalogo-editor";
 import { CatalogoLista, EtiquetaEstado, textoBusqueda, type RevisionFicha } from "./catalogo-lista";
-import { ConsultasComerciales, type ConsultaComercial } from "./consultas";
+import { ConsultasComerciales, requiereAccionConsulta, type ConsultaComercial } from "./consultas";
 
-type Cotizacion = { id: string; folio?: string; conversation_id: string; contact_id: string; version: number; estado: string; created_at?: string; snapshot: Snapshot; consentimiento?: {registrado:boolean}; aviso?: {estado:string} | null };
+type Cotizacion = { id: string; folio?: string; conversation_id: string; contact_id: string; version: number; estado: string; created_at?: string; createdAtUtc?: string; snapshot: Snapshot; consentimiento?: {registrado:boolean}; aviso?: {estado:string} | null };
 type CobroClip = {
   clip_id: string | null; importe: number; moneda: string; estado: string; url: string | null;
   metodo: string | null; metodo_solicitado?: "tarjeta" | "oxxo" | null; recibo: string | null; incidencia: string | null; envio: string | null;
@@ -100,6 +100,8 @@ export function ComercialPanel({pedidoInicial,timezone}: {pedidoInicial?: string
   const revisiones = datos.fichas ?? [];
   const estadosCotizacion: Record<string,string> = { pendiente: "Pendiente de aprobación", aprobada: "Aprobada", aceptada: "Aceptada", rechazada: "Rechazada", pospuesta: "Pospuesta por el cliente" };
   const estadosPago: Record<string,string> = { pendiente: "Pendiente de pago", en_verificacion: "Pago en verificación", pagado: "Pago confirmado", cancelado: "Cancelado" };
+  const consultasPorAtender = (datos.consultas??[]).filter(requiereAccionConsulta).length;
+  const fechaCotizacion = new Intl.DateTimeFormat("es-MX", { dateStyle: "short", timeStyle: "short", timeZone:timezone });
   const proyecto = (q: Cotizacion) => q.snapshot.especial || q.snapshot.conceptos.map(c => c.producto.nombre).join(" · ") || "Propuesta comercial";
   const coincideCotizacion = (q: Cotizacion) => (!estadoCotizacion || q.estado === estadoCotizacion) &&
     textoBusqueda([q.id, q.folio, contactos[q.contact_id], proyecto(q)].join(" ")).includes(textoBusqueda(busqueda));
@@ -117,7 +119,7 @@ export function ComercialPanel({pedidoInicial,timezone}: {pedidoInicial?: string
   };
   return <section aria-label="Panel comercial" className="mx-auto h-full min-w-0 w-full max-w-6xl space-y-4 overflow-y-auto p-3 sm:p-5 [overflow-wrap:anywhere]">
     <h1 className="text-2xl font-semibold">Comercial</h1>
-    <nav className="grid grid-cols-2 gap-1 rounded-xl border bg-card p-1 sm:flex sm:flex-wrap sm:gap-2" aria-label="Vistas comerciales">{["Catálogo y extras","Cotizaciones y aprobaciones","Contrataciones y pagos","Consultas internas"].map(v => <Button key={v} variant={vista===v?"default":"outline"} disabled={busy} className="min-h-11 h-auto min-w-0 whitespace-normal px-1 py-2 text-xs sm:px-4 sm:text-sm" aria-current={vista===v?"page":undefined} onClick={()=>cambiarVista(v)}>{v}{v==="Consultas internas" && Boolean(datos.consultas?.filter(c=>c.estado==="pendiente").length) && <span className="ml-1">{datos.consultas?.filter(c=>c.estado==="pendiente").length}</span>}</Button>)}</nav>
+    <nav className="grid grid-cols-2 gap-1 rounded-xl border bg-card p-1 sm:flex sm:flex-wrap sm:gap-2" aria-label="Vistas comerciales">{["Catálogo y extras","Cotizaciones y aprobaciones","Contrataciones y pagos","Consultas internas"].map(v => <Button key={v} variant={vista===v?"default":"outline"} disabled={busy} className="min-h-11 h-auto min-w-0 whitespace-normal px-1 py-2 text-xs sm:px-4 sm:text-sm" aria-current={vista===v?"page":undefined} onClick={()=>cambiarVista(v)}>{v}{v==="Consultas internas" && consultasPorAtender > 0 && <span className="ml-1">{consultasPorAtender}</span>}</Button>)}</nav>
     <p role="status" className={mensaje ? "text-sm" : "sr-only"}>{mensaje}</p>
     {vista==="Consultas internas" && <ConsultasComerciales timezone={timezone} consultas={datos.consultas??[]} busy={busy} enviar={enviar}/>}
     {vista === "Catálogo y extras" && <>
@@ -182,7 +184,7 @@ export function ComercialPanel({pedidoInicial,timezone}: {pedidoInicial?: string
             <p className="break-words text-sm text-muted-foreground">{contactos[q.contact_id]??"Contacto registrado"}</p>
             <div className="flex flex-wrap items-center gap-2">
               <span className="whitespace-nowrap font-semibold tabular-nums">{importeFicha(q.snapshot.unico)}</span>
-              {q.created_at && <span className="text-xs text-muted-foreground">{fechaClip(q.created_at)}</span>}
+              {q.createdAtUtc && <span className="text-xs text-muted-foreground">{fechaCotizacion.format(new Date(q.createdAtUtc))}</span>}
               <EtiquetaEstado tono={q.estado==='pendiente'?'ambar':['rechazada','pospuesta'].includes(q.estado)?'neutro':'verde'}>{estadosCotizacion[q.estado]??q.estado}</EtiquetaEstado>
             </div>
           </div>

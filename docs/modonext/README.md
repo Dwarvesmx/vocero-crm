@@ -1,5 +1,7 @@
 # ModoNext — índice maestro Vocero / Nea
 
+2026-12-13 · LUK-AS02 en DEV. El aviso de aprobación comparte el contrato de decisiones contextuales y conserva la cotización, su versión, el mensaje original y la entrega de la pregunta. El despachador vuelve a comprobar revocación, ventana e identidad. Se amplió el perfil a 24,000 unidades UTF-16 y la descripción de consultas internas a 2,400. Los turnos comerciales prescinden del cierre por relleno. No se requiere migración nueva. La aceptación por WhatsApp permanece pendiente.
+
 2026-12-10 · LUK-AS02 en DEV. Vocero conserva los hechos acreditados de lotes mixtos y prioriza presupuesto y flexibilidad con su proyecto y fecha de confirmación. Nea conserva la prioridad, los recibos independientes y la trazabilidad por turno. Se validaron con Sol Medium un retorno desde ECP y una consulta autorizada en PostgreSQL aislado. Aceptación comercial por WhatsApp pendiente.
 
 2026-12-07 · LUK-AS02 en DEV. La proyección comercial admite un límite explícito coordinado en Vocero y Nea. Nea conserva los recibos al revisar respuestas y distingue un fallo técnico de una transferencia solicitada. Los casos focales de autorización y presupuesto se evaluaron con modelos reales en PostgreSQL aislado. Pendiente la aceptación comercial por WhatsApp.

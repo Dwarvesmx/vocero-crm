@@ -7,6 +7,8 @@ import { resetRateLimit } from "@/lib/rate-limit";
 // cadena de módulos con el reloj corriendo y, con la suite completa en
 // paralelo, el primero se pasaba de los 5 s de timeout.
 import { GET } from "@/app/api/bot/profile/route";
+import { z } from "zod";
+import { camposTextoPerfilAgente } from "@/lib/agent-profile-limits";
 
 const dbState = vi.hoisted(() => ({ queue: [] as unknown[][] }));
 
@@ -79,6 +81,15 @@ describe("034 — role y tools en el perfil", () => {
 });
 
 describe("serializeBotProfile", () => {
+  it("admite y transporta 24,000 unidades UTF-16, sin recortar ni mezclar escalamiento", () => {
+    const instructions = "á🚜\n".repeat(6000);
+    const escalationRules = "é".repeat(4000);
+    const contrato = z.object(camposTextoPerfilAgente);
+    expect(contrato.parse({ instructions, escalationRules })).toEqual({ instructions, escalationRules });
+    expect(contrato.safeParse({ instructions:instructions+"x", escalationRules }).success).toBe(false);
+    expect(contrato.safeParse({ instructions, escalationRules:escalationRules+"x" }).success).toBe(false);
+    expect(serializeBotProfile(profileRow({instructions,escalationRules}), []).profile.instructions).toBe(instructions);
+  });
   it("perfil completo → shape exacto del contrato", () => {
     const out = serializeBotProfile(profileRow(), [
       qa("¿Cuánto cuesta?", "$800."),

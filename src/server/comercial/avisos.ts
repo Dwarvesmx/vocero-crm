@@ -160,6 +160,19 @@ export async function motivoBloqueoAviso(id:string) {
           where a.organization_id=e.organization_id and a.cotizacion_id=e.cotizacion_id and a.action='solicitar_aprobacion'
             and a.data->>'version'=e.data->>'version' and ${revocacionPosterior(sql)})
           then 'permiso_aviso_revocado' else 'consentimiento_no_acreditado' end
+    when exists(select 1 from comercial_evento a join message m on m.organization_id=a.organization_id
+      and m.id=a.data->>'mensajeAvisoId' and m.conversation_id=c.id and m.direction='in' and m.scope_kind='commercial'
+      join message nuevo on nuevo.organization_id=m.organization_id and nuevo.conversation_id=m.conversation_id
+        and nuevo.direction='in' and nuevo.scope_kind='commercial' and nuevo.created_at>m.created_at
+      where a.organization_id=e.organization_id and a.cotizacion_id=e.cotizacion_id and a.action='solicitar_aprobacion'
+        and a.data->>'version'=e.data->>'version' and a.data ? 'decisionContextual'
+        and not ${revocacionPosterior(sql)}
+        and not exists(select 1 from dispatch d join zernio_whatsapp_outbox respuesta
+          on respuesta.organization_id=d.organization_id and respuesta.conversation_id=d.conversation_id
+          and respuesta.source_dispatch_id=d.id and respuesta.status='completado'
+          where d.organization_id=nuevo.organization_id and d.conversation_id=nuevo.conversation_id
+            and d.scope_kind='commercial' and d.status='entregado' and d.message_ids ? nuevo.id))
+      then 'decision_entrante_pendiente'
     end as motivo from zernio_whatsapp_outbox j
     join comercial_evento e on e.organization_id=j.organization_id and e.data->>'jobId'=j.id and e.action='aviso_aprobacion'
     join conversation c on c.organization_id=j.organization_id and c.id=j.conversation_id

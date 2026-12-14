@@ -16,6 +16,10 @@ export type ConsultaComercial = {
   ampliaciones?:string[];seguimientoSolicitado?:boolean;seguimientoVigente?:boolean;estadoAviso?:string|null;motivoAviso?:string|null;
   informacionNueva?:boolean;materialesVinculados?:number;
 };
+export function requiereAccionConsulta(c:ConsultaComercial) {
+  return c.estado==="pendiente" || c.estado==="en_revision" ||
+    (Boolean(c.seguimientoSolicitado) && ["bloqueado","fallido","incierto","failed"].includes(c.estadoAviso??""));
+}
 
 const motivosAviso: Record<string,string> = {
   consentimiento_no_acreditado:"Falta autorización del cliente para el aviso",
@@ -96,10 +100,8 @@ export function ConsultasComerciales({consultas,busy,enviar,timezone}:{
   consultas:ConsultaComercial[];busy:boolean;timezone:string;enviar:(cmd:Record<string,unknown>)=>Promise<boolean>;
 }) {
   const [soloPendientes,setSoloPendientes]=useState(false);
-  const requiereAccion=(c:ConsultaComercial)=>c.estado==="pendiente" || c.estado==="en_revision" ||
-    (c.seguimientoSolicitado && ["bloqueado","fallido","incierto","failed"].includes(c.estadoAviso??""));
-  const pendientes=consultas.filter(requiereAccion);
-  const visibles=soloPendientes?pendientes:[...pendientes,...consultas.filter(c=>!requiereAccion(c))];
+  const pendientes=consultas.filter(requiereAccionConsulta);
+  const visibles=soloPendientes?pendientes:[...pendientes,...consultas.filter(c=>!requiereAccionConsulta(c))];
   return <section aria-label="Consultas internas" className="space-y-3">
     {consultas.length>0&&<label className="flex items-center gap-2 text-sm">
       <input type="checkbox" checked={soloPendientes} onChange={e=>setSoloPendientes(e.target.checked)} />

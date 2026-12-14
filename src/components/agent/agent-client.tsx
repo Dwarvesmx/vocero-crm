@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { guardarConfiguracionAgente } from "@/lib/agent-save";
+import { MAX_INSTRUCCIONES_AGENTE, MAX_ESCALAMIENTO_AGENTE } from "@/lib/agent-profile-limits";
 import { Plus, Sparkles, Trash2 } from "lucide-react";
 import { KbDocuments } from "@/components/agent/kb-documents";
 import { BrainStatusCard } from "@/components/agent/brain-status-card";
@@ -329,6 +330,9 @@ function ProfileSection({
   const fields = (p: Profile) => { const {name,tone,instructions,escalationRules,greeting} = p; return {name,tone,instructions,escalationRules,greeting}; };
   const [baseline, setBaseline] = useState(JSON.stringify(fields(profile)));
   const dirty = JSON.stringify(fields(form)) !== baseline;
+  const instrucciones = (form.instructions ?? "").length;
+  const escalamiento = (form.escalationRules ?? "").length;
+  const excedido = instrucciones > MAX_INSTRUCCIONES_AGENTE || escalamiento > MAX_ESCALAMIENTO_AGENTE;
   useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
   useEffect(() => { if (!dirty) { setForm(profile); setBaseline(JSON.stringify(fields(profile))); } }, [profile, dirty]); // preserve edits across KB/role refreshes
 
@@ -363,21 +367,33 @@ function ProfileSection({
           <Label htmlFor="agent-instructions">Instrucciones</Label>
           <Textarea
             id="agent-instructions"
+            aria-describedby="agent-instructions-count"
+            aria-invalid={instrucciones > MAX_INSTRUCCIONES_AGENTE}
             rows={5}
             placeholder="Qué debe y no debe hacer el agente…"
             value={form.instructions ?? ""}
             onChange={(e) => setForm({ ...form, instructions: e.target.value })}
           />
+          <p id="agent-instructions-count" className="text-sm text-muted-foreground">
+            {instrucciones.toLocaleString("es-MX")} / {MAX_INSTRUCCIONES_AGENTE.toLocaleString("es-MX")}
+            {instrucciones > MAX_INSTRUCCIONES_AGENTE && " · Reduce el texto antes de guardar."}
+          </p>
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="agent-escalation">Reglas de escalado</Label>
           <Textarea
             id="agent-escalation"
+            aria-describedby="agent-escalation-count"
+            aria-invalid={escalamiento > MAX_ESCALAMIENTO_AGENTE}
             rows={3}
             placeholder="Cuándo pasar la conversación a un humano…"
             value={form.escalationRules ?? ""}
             onChange={(e) => setForm({ ...form, escalationRules: e.target.value })}
           />
+          <p id="agent-escalation-count" className="text-sm text-muted-foreground">
+            {escalamiento.toLocaleString("es-MX")} / {MAX_ESCALAMIENTO_AGENTE.toLocaleString("es-MX")}
+            {escalamiento > MAX_ESCALAMIENTO_AGENTE && " · Reduce el texto antes de guardar."}
+          </p>
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="agent-greeting">Saludo</Label>
@@ -389,7 +405,7 @@ function ProfileSection({
           />
         </div>
         <Button
-          disabled={saving || !dirty}
+          disabled={saving || !dirty || excedido}
           onClick={async () => {
             // 034 — Solo lo de esta tarjeta: el formulario guarda una copia
             // del perfil de cuando se abrió, y mandarla entera pisaría las

@@ -4,6 +4,8 @@ import { z } from "zod";
 import { getSql } from "@/lib/db";
 import { centavosAMxn } from "@/lib/mxn";
 import { enlaceSeguro } from "./contracts";
+import { programarNarrativaAviso } from "./narrativa-aviso";
+import { entradaPendienteDeAviso, evidenciaGestion, proyectoCotizacion } from "./seguimiento";
 import { cobrosGenerales } from "./metodos-pago";
 
 const destino = z.object({ usuario: z.string().min(1).max(120), conversacion: z.string().min(1).max(120),
@@ -50,7 +52,7 @@ export async function eventoPago(sql: TransactionSql, entrada: { org: string; pe
   return evento;
 }
 
-type Aviso = { id: string; organization_id: string; conversacion_id: string; administrador: string | null; tipo: TipoAvisoPago;
+type Aviso = { id: string; organization_id: string; pedido_id:string; conversacion_id: string; administrador: string | null; tipo: TipoAvisoPago;
   texto: string; parametros: string[]; created_at: Date };
 async function rutaAviso(sql: TransactionSql, aviso: Aviso) {
   const [ruta] = await sql`select z.account_ref,c.channel_thread_ref,t.phone,
@@ -85,7 +87,18 @@ async function permisoCliente(sql: TransactionSql, aviso: Aviso) {
       and created_at<=clock_timestamp()
       and lower(btrim(text, ' .!')) in (${"autorizo a modonext a enviarme " + alcance},${"no quiero recibir " + alcance})
     order by created_at desc,id desc limit 1`;
-  return preferencia ? preferencia.autorizado ? "autorizado" : "revocado" : "sin_evidencia";
+  if(preferencia) return preferencia.autorizado ? "autorizado" : "revocado";
+  const alcanceGestion={proyecto:proyectoCotizacion(sql,sql`q.organization_id`,sql`q.id`),cotizacionId:sql`q.id`};
+  const [gestion]=await sql`select g."gestionId", previo."gestionId" as anterior,
+      ${entradaPendienteDeAviso(sql,sql`q.organization_id`,sql`q.conversation_id`,sql`g.evidencia_en`)} as entrada_pendiente
+    from comercial_pedido p
+    join comercial_cotizacion q on q.organization_id=p.organization_id and q.id=p.cotizacion_id
+    left join lateral (${evidenciaGestion(sql,sql`q.organization_id`,sql`q.conversation_id`,sql`q.contact_id`,alcanceGestion)} limit 1) g on true
+    left join lateral (${evidenciaGestion(sql,sql`q.organization_id`,sql`q.conversation_id`,sql`q.contact_id`,{...alcanceGestion,historico:true})} limit 1) previo on g."gestionId" is null
+    where p.organization_id=${aviso.organization_id} and p.id=${aviso.pedido_id}
+      and q.conversation_id=${aviso.conversacion_id}`;
+  if(gestion?.gestionId) return gestion.entrada_pendiente ? "decision_entrante_pendiente" : "autorizado";
+  return gestion?.anterior ? "revocado" : "sin_evidencia";
 }
 
 export async function prepararAvisosPago() {
@@ -99,6 +112,7 @@ export async function prepararAvisosPago() {
     const permiso = ruta ? await permisoCliente(sql, aviso) : null;
     const plantilla = ruta && !ruta.abierta && permiso === "autorizado" ? plantillaPago(aviso.tipo) : null;
     const motivo = !ruta ? "destino_no_autorizado" : permiso === "revocado" ? "permiso_pago_revocado" :
+      permiso === "decision_entrante_pendiente" ? permiso :
       !ruta.abierta && !plantilla ? "sin_plantilla_aprobada" : null;
     if (motivo || !ruta) {
       await sql`update comercial_aviso_pago set motivo=${motivo},revisar_at=clock_timestamp()+interval '5 minutes' where id=${aviso.id}`;
@@ -111,6 +125,8 @@ export async function prepararAvisosPago() {
       values(${job},${aviso.organization_id},${aviso.conversacion_id},${msg},${ruta.account_ref},${ruta.channel_thread_ref},${"comercial-pago:" + aviso.id},'pendiente')`;
     await sql`update comercial_aviso_pago set job_id=${job},motivo=null,
       parametros=${JSON.stringify(plantilla ? [...aviso.parametros, plantilla.nombre, plantilla.idioma] : aviso.parametros)}::jsonb where id=${aviso.id}`;
+    if(!aviso.administrador && !plantilla && permiso==="autorizado")
+      await programarNarrativaAviso(sql,{org:aviso.organization_id,hilo:aviso.conversacion_id,jobId:job,proyecto:null,tipo:"pago"});
   });
 }
 
@@ -125,6 +141,7 @@ export async function rutaAvisoPago(job: { id: string; organizationId: string; t
     if (!ruta || ruta.account_ref !== job.accountRef || ruta.channel_thread_ref !== job.threadRef) return { bloqueo: "destino_no_autorizado" };
     const permiso = await permisoCliente(sql, aviso);
     if (permiso === "revocado") return { bloqueo: "permiso_pago_revocado" };
+    if (permiso === "decision_entrante_pendiente") return { bloqueo: permiso };
     if (aviso.clase !== "template") return ruta.abierta ? {} : { bloqueo: "ventana_cerrada" };
     const plantilla = plantillaPago(aviso.tipo);
     if (!plantilla || permiso !== "autorizado" ||

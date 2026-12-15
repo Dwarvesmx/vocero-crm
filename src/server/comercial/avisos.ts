@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { getSql } from "@/lib/db";
 import type { Snapshot } from "./contracts";
+import { evidenciaGestion, entradaPendienteDeAviso, proyectoCotizacion } from "./seguimiento";
+import { programarNarrativaAviso } from "./narrativa-aviso";
 import { folioVisible } from "./folio";
 import { procedenciaPermisoAprobacion, revocacionPosterior } from "./revocacion";
 import conciliacion from "./catalogo-conciliacion-v3.json";
@@ -81,6 +83,7 @@ export async function prepararAvisosComerciales() {
       and data->>'estado'='pendiente' order by created_at limit 20 for update skip locked`;
     for (const e of eventos) {
       const [c] = await sql`select c.*,q.version,q.aprobada_version,q.estado as quote_estado,v.snapshot,z.account_ref,z.enabled,
+        ${proyectoCotizacion(sql,sql`q.organization_id`,sql`q.id`)} as proyecto,
         coalesce(c.last_inbound_at>clock_timestamp()-interval '24 hours' and c.last_inbound_at<=clock_timestamp(),false) as ventana_abierta
         from comercial_cotizacion q join conversation c on c.organization_id=q.organization_id and c.id=q.conversation_id
         join comercial_version v on v.organization_id=q.organization_id and v.cotizacion_id=q.id and v.version=q.version
@@ -97,7 +100,11 @@ export async function prepararAvisosComerciales() {
           and not exists(select 1 from comercial_evento pausa where pausa.organization_id=a.organization_id
             and pausa.cotizacion_id=a.cotizacion_id and pausa.action='continuidad_propuesta'
             and pausa.data->>'operacion'='posponer' and pausa.created_at>=m.created_at)`;
-      if (permiso) {
+      const [gestion] = c ? await sql`${evidenciaGestion(sql,e.organization_id,c.id,c.contact_id,{
+        proyecto:proyectoCotizacion(sql,sql`${e.organization_id}`,sql`${e.cotizacion_id}`),
+        cotizacionId:sql`${e.cotizacion_id}`,
+      })} limit 1` : [];
+      if (permiso || gestion) {
         motivo = !c || c.contact_id!==e.data.contactId || c.id!==e.data.conversationId || c.version!==e.data.version || c.aprobada_version!==c.version || c.quote_estado!=='aprobada' ? "version_no_vigente" :
           c.channel!=='whatsapp' || c.is_test || !c.enabled || !c.channel_thread_ref ? "canal_no_disponible" :
           !c.ai_enabled || c.handoff_at || c.handoff_pending_message_id ? "atencion_humana" :
@@ -126,6 +133,7 @@ export async function prepararAvisosComerciales() {
       await sql`insert into zernio_whatsapp_outbox(id,organization_id,conversation_id,message_id,account_ref,thread_ref,request_key,status)
         values(${job},${e.organization_id},${c!.id},${message},${c!.account_ref},${c!.channel_thread_ref},${key},'pendiente')`;
       await sql`update comercial_evento set data=data||${JSON.stringify({estado:'encolado',motivo:null,messageId:message,jobId:job})}::jsonb where id=${e.id}`;
+      await programarNarrativaAviso(sql,{org:e.organization_id,hilo:c!.id,jobId:job,proyecto:c!.proyecto,tipo:"aprobacion"});
     }
   });
 }
@@ -149,7 +157,7 @@ export async function motivoBloqueoAviso(id:string) {
       join demo_identity_route r on r.organization_id=l.organization_id and r.channel='whatsapp' and r.identity_lookup=l.phone_lookup
       where s.organization_id=c.organization_id and s.conversation_id=c.id and r.mode<>'commercial')
       or exists(select 1 from demo_session s where s.organization_id=c.organization_id and s.conversation_id=c.id and s.kind='external' and s.state='active') then 'ambito_no_comercial'
-    when not exists(select 1 from comercial_evento a join message m on m.organization_id=a.organization_id
+    when gestion."gestionId" is null and not exists(select 1 from comercial_evento a join message m on m.organization_id=a.organization_id
       and m.id=a.data->>'mensajeAvisoId' and m.conversation_id=c.id and m.direction='in' and m.scope_kind='commercial'
       where a.organization_id=e.organization_id and a.cotizacion_id=e.cotizacion_id and a.action='solicitar_aprobacion'
         and a.data->>'conversationId'=c.id and ${procedenciaPermisoAprobacion(sql)} and not ${revocacionPosterior(sql)}
@@ -161,6 +169,8 @@ export async function motivoBloqueoAviso(id:string) {
           where a.organization_id=e.organization_id and a.cotizacion_id=e.cotizacion_id and a.action='solicitar_aprobacion'
             and a.data->>'conversationId'=c.id and ${procedenciaPermisoAprobacion(sql)} and ${revocacionPosterior(sql)})
           then 'permiso_aviso_revocado' else 'consentimiento_no_acreditado' end
+    when gestion."gestionId" is not null and ${entradaPendienteDeAviso(sql,sql`c.organization_id`,sql`c.id`,sql`gestion.evidencia_en`)}
+      then 'decision_entrante_pendiente'
     when exists(select 1 from comercial_evento a join message m on m.organization_id=a.organization_id
       and m.id=a.data->>'mensajeAvisoId' and m.conversation_id=c.id and m.direction='in' and m.scope_kind='commercial'
       join message nuevo on nuevo.organization_id=m.organization_id and nuevo.conversation_id=m.conversation_id
@@ -179,6 +189,9 @@ export async function motivoBloqueoAviso(id:string) {
     join conversation c on c.organization_id=j.organization_id and c.id=j.conversation_id
     join comercial_cotizacion q on q.organization_id=e.organization_id and q.id=e.cotizacion_id
     left join zernio_whatsapp_credentials z on z.organization_id=j.organization_id and z.account_ref=j.account_ref
+    left join lateral (${evidenciaGestion(sql,sql`c.organization_id`,sql`c.id`,sql`c.contact_id`,{
+      proyecto:proyectoCotizacion(sql,sql`q.organization_id`,sql`q.id`),cotizacionId:sql`q.id`,
+    })} limit 1) gestion on true
     where j.id=${id}`;
   return decision ? decision.motivo as string | null : 'aviso_no_encontrado';
 }

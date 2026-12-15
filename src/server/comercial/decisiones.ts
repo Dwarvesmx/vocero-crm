@@ -1,11 +1,11 @@
 import type { TransactionSql } from "postgres";
+import { evidenciaGestion } from "./seguimiento";
 import { ComercialError, type Comando } from "./contracts";
 
 type Oferta = Extract<Comando,{action:"decision_ofrecer"}>;
 type Respuesta = Extract<Comando,{action:"decision_responder"}>;
 type Revocacion = Extract<Comando,{action:"decision_revocar_aviso"}>;
 type Autorizacion = Extract<Comando,{action:"decision_autorizar_aviso"}>;
-type Programacion = Extract<Comando,{action:"decision_programar_seguimiento"}>;
 type Ambito = { org:string; hilo:string; contacto:string };
 
 export async function leerDecisiones(sql:TransactionSql,a:Ambito) {
@@ -80,7 +80,7 @@ export async function ofrecerDecision(sql:TransactionSql,a:Ambito,cmd:Oferta) {
   if(anterior) throw new ComercialError("decision_ya_ofrecida");
 }
 
-export async function origenDecision(sql:TransactionSql,a:Ambito,cmd:Respuesta|Revocacion|Autorizacion|Programacion) {
+export async function origenDecision(sql:TransactionSql,a:Ambito,cmd:Pick<Respuesta,"dispatchId"|"mensajeOrigenId"|"evidencia">) {
   const [m]=await sql`select m.id,m.text,m.created_at,d.message_ids,rafaga.hasta,rafaga.antes from dispatch d join message m
     on m.organization_id=d.organization_id and m.conversation_id=d.conversation_id and m.id=${cmd.mensajeOrigenId}
     join conversation c on c.organization_id=m.organization_id and c.id=m.conversation_id
@@ -164,6 +164,13 @@ export async function revocarDecision(sql:TransactionSql,a:Ambito,cmd:Revocacion
     where s.organization_id=${a.org} and s.action='consulta_seguimiento'
       and s.data->>'conversationId'=${a.hilo} and s.data->>'consultaId'=${cmd.consultaId}
       and evidencia.created_at<=${m.created_at}`;
-  if(!permiso) throw new ComercialError("permiso_aviso_no_encontrado",422);
+  if(!permiso) {
+    const [gestion]=await sql`select 1 from comercial_evento q join lateral (
+      ${evidenciaGestion(sql,a.org,a.hilo,a.contacto,{proyecto:sql`(q.data->>'proyecto')`,consultaId:sql`q.id`})}
+    ) g on g.evidencia_en<=${m.created_at}
+      where q.organization_id=${a.org} and q.id=${cmd.consultaId} and q.action='consulta_interna'
+        and q.data->>'conversationId'=${a.hilo} and q.data->>'contactoId'=${a.contacto} limit 1`;
+    if(!gestion) throw new ComercialError("permiso_aviso_no_encontrado",422);
+  }
   return true;
 }

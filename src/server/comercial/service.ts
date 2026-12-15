@@ -22,7 +22,8 @@ import { procedenciaPermisoAprobacion, revocacionPosterior } from "./revocacion"
 import { autorizarAvisoDirecto, comprobarObjetoAviso, cotizacionAviso, leerDecisiones, ofrecerDecision, origenDecision, responderDecision, revocarDecision } from "./decisiones";
 import { publish } from "@/server/events/bus";
 import { canConfigure } from "@/lib/auth/roles";
-import { evaluarSeguimiento, guardarSeguimiento, permisoSeguimiento, permisosGestion, programarSeguimiento } from "./seguimiento";
+import { contextoNarrativaAviso, guardarNarrativaAviso } from "./narrativa-aviso";
+import { evidenciaGestion, proyectoCotizacion, evaluarSeguimiento, guardarSeguimiento, permisoSeguimiento, permisosGestion, programarSeguimiento } from "./seguimiento";
 
 export const comercialEnabled = () => process.env.COMERCIAL_V1_ENABLED === "true";
 function habilitado() { if (!comercialEnabled()) throw new ComercialError("no_disponible",404); }
@@ -77,7 +78,12 @@ async function consentimiento(sql: TransactionSql, org:string, quote:string, ver
       and pausa.cotizacion_id=e.cotizacion_id and pausa.action='continuidad_propuesta'
       and pausa.data->>'operacion'='posponer' and pausa.created_at>=coalesce(m.created_at,e.created_at))
     order by (m.id is not null) desc,(e.data->>'version'=v.version::text) desc,e.created_at desc limit 1`;
-  return {registrado:Boolean(e?.mensaje),preguntaPendiente:e?.data?.version===version&&!e.mensaje};
+  if(e?.mensaje) return {registrado:true,preguntaPendiente:false};
+  const [gestion]=await sql`select g."gestionId" from comercial_cotizacion q
+    join lateral (${evidenciaGestion(sql,sql`q.organization_id`,sql`q.conversation_id`,sql`q.contact_id`,{
+      proyecto:proyectoCotizacion(sql,sql`q.organization_id`,sql`q.id`),cotizacionId:sql`q.id`,
+    })} limit 1) g on true where q.organization_id=${org} and q.id=${quote}`;
+  return {registrado:Boolean(gestion),preguntaPendiente:!gestion && e?.data?.version===version&&!e.mensaje};
 }
 async function estadoCotizacion(sql:TransactionSql,org:string,q:Record<string,unknown>) {
   const [v]=await sql`select snapshot from comercial_version where organization_id=${org} and cotizacion_id=${String(q.id)} and version=${Number(q.version)}`;
@@ -390,7 +396,7 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
       ...(!actor.userId && { modalidadesComerciales: true, seguimientoConsultas: true, evidenciaAvisoResolucion: true,
         compararAlternativas: true, continuidadPropuestas: true, continuidadConsultas:true, decisionesContextuales,
         avisoAprobacionContextual:decisionesContextuales,
-        seguimientoGestion:configSeguimiento?.commercial_followup?.habilitado===true, seguimientoGestionContextual:true, permisosSeguimiento:permisos.map(({gestionId,proyecto})=>({gestionId,proyecto})), decisiones }),
+        seguimientoGestion:configSeguimiento?.commercial_followup?.habilitado===true, seguimientoGestionContextual:true, evidenciaComercialContextual:true, permisosSeguimiento:permisos.map(({gestionId,proyecto})=>({gestionId,proyecto})), decisiones }),
       ...(clipDisponible && { clipDisponible: true }), ...(general && { cobrosGenerales: true }),
       negociacionActiva, nuevoProyectoPendiente:Boolean(proyectoNuevo || activa?.action === 'consulta_interna'), pedidos: actor.userId ? pedidos : pedidos.map(p => ({ id:p.id,cotizacion_id:p.cotizacion_id,version:p.version,estado:p.estado,enlace:p.enlace,...(p.opcionesPago && { opcionesPago:p.opcionesPago }) })), eventos, versiones,
       ...(actor.userId && { verificacion,seguimientos }) };
@@ -574,15 +580,19 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
         and conversation_id=${cmd.conversationId} and scope_kind='commercial_followup' and status in ('en_vuelo','entregado') for update`;
       if(!fila || fila.snapshot.resultado) return {resultadoNegocio:"seguimiento_no_vigente"};
       const intentos=Number(fila.snapshot.intentosGeneracion??0);
-      const control=await evaluarSeguimiento(sql,cmd.dispatchId);
-      if(control.motivo || intentos>=2) return {resultadoNegocio:"seguimiento_no_vigente",motivo:control.motivo};
+      const aviso=Boolean(fila.snapshot.aviso);
+      const control=aviso
+        ? {motivo:await contextoNarrativaAviso(sql,actor.organizationId,cmd.conversationId,cmd.dispatchId)?null:"aviso_no_vigente",objetivo:undefined}
+        : await evaluarSeguimiento(sql,cmd.dispatchId);
+      if(control.motivo || intentos>=(aviso?1:2)) return {resultadoNegocio:"seguimiento_no_vigente",motivo:control.motivo};
       await sql`update dispatch set snapshot=snapshot||${JSON.stringify({
         intentosGeneracion:intentos+1,objetivoReserva:control.objetivo,
       })}::jsonb where id=${cmd.dispatchId}`;
       return {resultadoNegocio:"generacion_reservada",intento:intentos+1,objetivo:control.objetivo};
     } else if (cmd.action==="seguimiento_resultado") {
       if(actor.userId) throw new ComercialError("sin_permiso",403);
-      return guardarSeguimiento(sql,actor.organizationId,cmd.conversationId,cmd.dispatchId,cmd.texto,cmd.omision);
+      return await guardarNarrativaAviso(sql,actor.organizationId,cmd.conversationId,cmd.dispatchId,cmd.texto) ??
+        guardarSeguimiento(sql,actor.organizationId,cmd.conversationId,cmd.dispatchId,cmd.texto,cmd.omision);
     } else if (cmd.action==="decision_programar_seguimiento") {
       if(actor.userId) throw new ComercialError("sin_permiso",403);
       const c=await contexto(sql,actor,cmd.conversationId);
@@ -706,7 +716,12 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
               and evidencia.conversation_id=${ambito.hilo}
               and evidencia.direction='in' and evidencia.scope_kind='commercial' and evidencia.id<>${m.id}
               and evidencia.created_at<=${m.created_at}`;
-          if(!permiso) throw new ComercialError("permiso_aviso_no_encontrado",422);
+          if(!permiso) {
+            const [gestion]=await sql`select 1 from (${evidenciaGestion(sql,ambito.org,ambito.hilo,ambito.contacto,{
+              proyecto:proyectoCotizacion(sql,sql`${ambito.org}`,sql`${quoteId}`),cotizacionId:sql`${quoteId}`,
+            })}) g where g.evidencia_en<=${m.created_at} limit 1`;
+            if(!gestion) throw new ComercialError("permiso_aviso_no_encontrado",422);
+          }
           result={cotizacionId:quoteId,version:cmd.version,resultadoNegocio:"aviso_aprobacion_revocado"};
         } else {
           if(!["pendiente","aprobada"].includes(String(q.estado))) throw new ComercialError("decision_no_vigente",422);
@@ -815,13 +830,13 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       const asunto=cmd.asuntoConsulta;
       const indice=asunto ? indiceAsunto(asunto) : undefined;
       const ampliacionContextual=cmd.alcanceContextual && cmd.consultaId;
-      if(asunto && (indice===undefined || (!ampliacionContextual &&
+      if(asunto && (indice===undefined || (!cmd.alcanceContextual && !ampliacionContextual &&
           ![...objetoConsulta(asunto)].some(p=>objetoConsulta(cmd.consulta).has(p)))))
         throw new ComercialError("asunto_consulta_no_acreditado",422);
       const mismoOrigen=candidatas.find(x=>x.data.mensajeOrigenId===cmd.mensajeOrigenId &&
         (indice===undefined || typeof x.data.asuntoConsulta!=="string" || indiceAsunto(x.data.asuntoConsulta)===indice));
       const equivalentes=candidatas.filter(x=>x.data.consulta===cmd.consulta ||
-        objetoEquivalente(String(x.data.consulta),cmd.consulta,String(origen.text)));
+        (!cmd.alcanceContextual && objetoEquivalente(String(x.data.consulta),cmd.consulta,String(origen.text))));
       const seleccionada=cmd.consultaId && candidatas.find(x=>x.id===cmd.consultaId &&
         x.data.proyecto===cmd.proyecto && x.data.tipo===cmd.tipo);
       if(cmd.consultaId && (!seleccionada || (mismoOrigen && mismoOrigen.id!==cmd.consultaId)))
@@ -886,12 +901,19 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
         const [origen]=await sql`select id,text,created_at from message where organization_id=${actor.organizationId} and conversation_id=${cmd.conversationId}
           and id=${cmd.mensajeOrigenId} and direction='in' and scope_kind='commercial' and created_at<=clock_timestamp()`;
         if(!origen)throw new ComercialError('mensaje_origen_invalido',422);
+        const contextual=cmd.evidencia!==undefined || cmd.dispatchId!==undefined;
+        if(contextual) {
+          if(!cmd.evidencia || !cmd.dispatchId) throw new ComercialError("decision_sin_evidencia",422);
+          const c=await contexto(sql,actor,cmd.conversationId);
+          await origenDecision(sql,{org:actor.organizationId,hilo:cmd.conversationId,contacto:String(c.contact_id)},
+            {dispatchId:cmd.dispatchId,mensajeOrigenId:cmd.mensajeOrigenId,evidencia:cmd.evidencia});
+        }
         const [anterior]=await sql`select q.* from comercial_evento e join comercial_cotizacion q on q.organization_id=e.organization_id and q.id=e.cotizacion_id
           where e.organization_id=${actor.organizationId} and q.conversation_id=${cmd.conversationId} and e.action='preparar'
           and e.data->>'mensajeOrigenId'=${cmd.mensajeOrigenId} order by e.created_at desc limit 1`;
         if(anterior){if(cmd.cotizacionId && cmd.cotizacionId!==anterior.id)throw new ComercialError('mensaje_origen_reutilizado',422);return {...await estadoCotizacion(sql,actor.organizationId,anterior),resultadoNegocio:'sin_cambios'};}
         const textoSolicitud=String(origen.text).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-        if(/\b(?:no|sin|evita)\s+(?:[\w]+\s+){0,8}(?:cotizar|cotice[sn]?|cotizacion(?:es)?|propuestas?)\b|\bno\s+(?:quiero|deseo|necesito|solicito|prepares?|generes?|registres?)\b[^.!?\n]{0,50}\bpresupuesto\b/u.test(textoSolicitud))
+        if(!contextual && /\b(?:no|sin|evita)\s+(?:[\w]+\s+){0,8}(?:cotizar|cotice[sn]?|cotizacion(?:es)?|propuestas?)\b|\bno\s+(?:quiero|deseo|necesito|solicito|prepares?|generes?|registres?)\b[^.!?\n]{0,50}\bpresupuesto\b/u.test(textoSolicitud))
           throw new ComercialError('cotizacion_no_solicitada',422);
         const todas=await sql`select q.*,v.snapshot,v.created_at as version_created_at,proyecto.nombre as proyecto
           from comercial_cotizacion q join comercial_version v
@@ -916,6 +938,9 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
             throw new ComercialError('alcance_de_otro_proyecto',422);
           if(new Date(origen.created_at).getTime()<new Date(String(q.version_created_at)).getTime())
             throw new ComercialError('mensaje_anterior_a_version',422);
+          if(contextual && q.proyecto && cmd.proyecto!==q.proyecto)
+            throw new ComercialError("alcance_de_otro_proyecto",422);
+          if(!contextual) {
           const palabras = palabrasProyecto(String(origen.text));
           if(q.proyecto) {
             if(!cmd.proyecto || palabrasProyecto(cmd.proyecto).join(" ")!==palabrasProyecto(String(q.proyecto)).join(" "))
@@ -935,9 +960,10 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
             if(otroProyecto) throw new ComercialError('seleccionar_negociacion',422);
           }
           if(/^(s[ií]|ok|vale|de acuerdo|s[ií][,\s]+av[ií]same)[.!\s]*$/iu.test(String(origen.text).trim()))throw new ComercialError('cambio_alcance_no_acreditado',422);
+          }
         } else if(todas.length && !cmd.nuevaNegociacion) {
           throw new ComercialError('seleccionar_negociacion',422);
-        } else if(!/\bcotiz(?:ame|alo|arla)\b|\b(?:quiero|necesito|solicito|deseo|prepara|genera|envia|manda|haz|dame|podrias|puedes)\w*\b[^.!?\n]{0,60}\b(?:cotizar|cotizacion|contratar|propuesta)\b/u.test(textoSolicitud)) {
+        } else if(!contextual && !/\bcotiz(?:ame|alo|arla)\b|\b(?:quiero|necesito|solicito|deseo|prepara|genera|envia|manda|haz|dame|podrias|puedes)\w*\b[^.!?\n]{0,60}\b(?:cotizar|cotizacion|contratar|propuesta)\b/u.test(textoSolicitud)) {
           const [previo] = await sql`select direction,text,status,ai_generated from message
             where organization_id=${actor.organizationId} and conversation_id=${cmd.conversationId}
             and scope_kind='commercial' and created_at < ${origen.created_at}
@@ -1179,10 +1205,10 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
           if (!m) throw new ComercialError("evidencia_aceptacion_invalida",422);
           const texto = String(m.text ?? "");
           const pedidoPrevisto = idPedidoPilotoClip(actor.organizationId, cmd.conversationId, quoteId, cmd.version);
-          const intencion = interpretarAceptacion(metodosPagoAutorizados(actor.organizationId, cmd.conversationId, pedidoPrevisto)
+          const intencion = cmd.evidencia===undefined ? interpretarAceptacion(metodosPagoAutorizados(actor.organizationId, cmd.conversationId, pedidoPrevisto)
             ? aceptacionConPreferencia(texto) : texto, [
             snapshot.especial ?? "", ...snapshot.conceptos.map(concepto => concepto.producto.nombre),
-          ]);
+          ]) : null;
           const [pregunta] = await sql`select e.cotizacion_id,e.data->>'version' as version
             from comercial_evento e join message anterior on anterior.id=e.data->>'messageId'
               and anterior.organization_id=e.organization_id
@@ -1194,7 +1220,15 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
                 and created_at<=${m.created_at} order by created_at desc,id desc limit 1)`;
           const preguntaCoincide = pregunta?.cotizacion_id === quoteId && pregunta?.version === String(cmd.version);
           let acreditada: boolean;
-          if (general) {
+          if(cmd.evidencia!==undefined) {
+            if(!cmd.dispatchId || !preguntaCoincide) throw new ComercialError("evidencia_aceptacion_invalida",422);
+            await origenDecision(sql,{org:actor.organizationId,hilo:cmd.conversationId,contacto:String(q.contact_id)},
+              {dispatchId:cmd.dispatchId,mensajeOrigenId:cmd.mensajeId,evidencia:cmd.evidencia});
+            const [usada]=await sql`select 1 from comercial_cotizacion usada
+              where usada.organization_id=${actor.organizationId} and usada.conversation_id=${cmd.conversationId}
+                and usada.accepted_message_id=${cmd.mensajeId}`;
+            acreditada=!usada;
+          } else if (general) {
             const folioCorto = texto.match(/\bfolio\s+([a-f0-9]{6})\b/i)?.[1]?.toLowerCase();
             if (folioCorto && await hayColisionDeFolio(sql, actor.organizationId, cmd.conversationId, quoteId, folioCorto)) {
               throw new ComercialError('seleccionar_negociacion',422);
@@ -1269,7 +1303,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
     const datosEvento = cmd.action==="continuidad_propuesta" || cmd.action==="decision_ofrecer" ||
       cmd.action==="decision_responder" || cmd.action==="decision_revocar_aviso" ||
       cmd.action==="decision_autorizar_aviso" ? {...cmd,...result} :
-      cmd.action==='preparar'?{...cmd,versionCreada:result.version}:cmd.action==='consulta_interna'?{...cmd,contactoId:result.contactoId,estado:result.estado}:cmd.action==='consulta_resolver' && result.estado==='resuelta'?{...cmd,estado:"resuelta",estadoAviso:"pendiente"}:cmd.action==='memoria'?result.memoriaEvento:diagnosticoAviso?{...cmd,diagnosticoInc01:diagnosticoAviso}:cmd;
+      cmd.action==='preparar'?{...cmd,versionCreada:result.version}:cmd.action==='consulta_interna'?{...cmd,contactoId:result.contactoId,estado:result.estado}:cmd.action==='consulta_resolver' && ["resuelta","requiere_informacion"].includes(String(result.estado))?{...cmd,estado:result.estado,estadoAviso:"pendiente"}:cmd.action==='memoria'?result.memoriaEvento:diagnosticoAviso?{...cmd,diagnosticoInc01:diagnosticoAviso}:cmd;
     await sql`insert into comercial_evento(id,organization_id,cotizacion_id,actor,action,data)
       values(${eventoId},${actor.organizationId},${quoteId},${who},${diagnosticoAviso?'diagnostico_consentimiento_inc01':cmd.action},${JSON.stringify(datosEvento)}::text::jsonb)`;
     if(cmd.action==='consulta_interna' || cmd.action==='decision_ofrecer') delete result.contactoId;

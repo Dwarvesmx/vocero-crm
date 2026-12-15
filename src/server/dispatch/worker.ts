@@ -1,5 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { getDb, getSql, schema } from "@/lib/db";
+import { contextoNarrativaAviso } from "@/server/comercial/narrativa-aviso";
 import { AMBITO_SEGUIMIENTO,evaluarSeguimiento } from "@/server/comercial/seguimiento";
 import { leerConfigDespacho } from "@/server/brains/config";
 import { construirDespachoWhatsAppDemo } from "@/server/demo-center/infra/whatsapp-dispatch";
@@ -173,6 +174,17 @@ async function procesar(fila: FilaDespacho): Promise<void> {
     return;
   }
   if (fila.scopeKind===AMBITO_SEGUIMIENTO) {
+    if(fila.snapshot && typeof fila.snapshot==="object" && "aviso" in fila.snapshot) {
+      const aviso=await getSql().begin(sql=>contextoNarrativaAviso(sql,fila.organizationId,fila.conversationId,fila.id));
+      const evento=aviso && await construirEvento(fila);
+      if(!aviso || !evento) { await descartarDespacho(fila,"aviso_no_vigente"); return; }
+      const resultado=await entregar({...evento,seguimiento:{aviso:true,franja:1,vence:aviso.vence,historialConfigurable:true}},config);
+      if(!(await renovarLease(fila))) return;
+      if(resultado.ok) await marcarEntregado(fila);
+      else if(resultado.reintentable && fila.attempts<3) await reintentarOCaducar(fila,resultado.detalle);
+      else await descartarDespacho(fila,resultado.detalle);
+      return;
+    }
     const control=await getSql().begin(sql=>evaluarSeguimiento(sql,fila.id));
     if(control.motivo || !control.datos || !control.vence) {
       if(control.reprogramar) {
@@ -186,7 +198,7 @@ async function procesar(fila: FilaDespacho): Promise<void> {
     if(!evento) { await descartarDespacho(fila,"seguimiento_sin_conversacion"); return; }
     const resultado=await entregar({
       ...evento,seguimiento:{...control.objetivo,
-        franja:control.datos.snapshot.slot,vence:control.vence.toISOString()},
+        franja:control.datos.snapshot.slot,vence:control.vence.toISOString(),historialConfigurable:true},
     },config);
     if(!(await renovarLease(fila))) return;
     if(resultado.ok) await marcarEntregado(fila);

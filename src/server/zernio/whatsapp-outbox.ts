@@ -160,7 +160,7 @@ export async function procesarEnvioZernioReservado(job: Job) {
       job.requestKey.startsWith("comercial-spei:") ? await motivoBloqueoCobro(job, true) :
       job.requestKey.startsWith("comercial-opciones:") ? await motivoBloqueoCobro(job, false, true) : pago?.bloqueo;
     if (bloqueo) {
-      if (pago && ["ventana_cerrada", "sin_plantilla_aprobada", "permiso_pago_revocado"].includes(bloqueo) && await aplazarAvisoPago(job,bloqueo)) return;
+      if (pago && ["ventana_cerrada", "sin_plantilla_aprobada", "permiso_pago_revocado", "decision_entrante_pendiente"].includes(bloqueo) && await aplazarAvisoPago(job,bloqueo)) return;
       await cancelarSalida(job,bloqueo);
       return;
     }

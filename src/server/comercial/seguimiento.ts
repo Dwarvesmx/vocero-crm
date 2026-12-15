@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { TransactionSql } from "postgres";
+import type { Fragment, Sql, TransactionSql } from "postgres";
 import { getSql } from "@/lib/db";
 import { franjaSeguimiento, HORA_SEGUIMIENTO_MS, seguimientoConfig } from "@/lib/seguimiento-comercial";
 import { procedenciaPermisoAprobacion, revocacionPosterior } from "./revocacion";
@@ -54,22 +54,59 @@ export async function permisoSeguimiento(sql:TransactionSql,org:string,hilo:stri
 
 // La gestión es la decisión contextual ya acreditada. No crea una oportunidad,
 // consulta ni cotización nueva. La referencia original no cambia de etapa.
-export async function permisosGestion(sql:TransactionSql,org:string,hilo:string,contacto:string,id?:string) {
+export function evidenciaGestion(
+  sql:Sql|TransactionSql,
+  org:string|Fragment,hilo:string|Fragment,contacto:string|Fragment,
+  alcance?:{proyecto:Fragment;cotizacionId?:Fragment;consultaId?:Fragment;historico?:boolean},
+  id?:string,
+) {
   return sql`select o.id as "gestionId",o.data->>'proyecto' as proyecto,m.created_at as evidencia_en
     from comercial_evento o join comercial_evento a on a.organization_id=o.organization_id
       and a.action='decision_responder' and a.data->>'decisionId'=o.id
       and a.data->>'resultadoNegocio'='gestion_seguimiento_autorizado' and a.data->>'conversationId'=${hilo}
     join message m on m.organization_id=o.organization_id and m.conversation_id=${hilo}
       and m.id=a.data->>'mensajeOrigenId' and m.direction='in' and m.scope_kind='commercial'
+      and m.created_at<=clock_timestamp()
     where o.organization_id=${org} and o.action='decision_ofrecer' and o.data->>'operacion'='seguimiento_gestion'
       and o.data->>'conversationId'=${hilo} and o.data->>'contactoId'=${contacto}
-      and (${id??null}::text is null or o.id=${id??null})
-      and not exists(select 1 from comercial_evento r join message retiro on retiro.organization_id=r.organization_id
+      ${id ? sql`and o.id=${id}` : sql``}
+      ${alcance ? sql`and o.data->>'proyecto'=${alcance.proyecto}` : sql``}
+      ${alcance?.historico ? sql`` : sql`and not exists(select 1 from comercial_evento r join message retiro on retiro.organization_id=r.organization_id
         and retiro.conversation_id=m.conversation_id and retiro.id=r.data->>'mensajeOrigenId'
         and retiro.direction='in' and retiro.scope_kind='commercial' and retiro.created_at>=m.created_at
         where r.organization_id=o.organization_id and r.action='decision_revocar_aviso'
-          and r.data->>'gestionId'=o.id and r.data->>'conversationId'=${hilo})
-    order by o.created_at desc limit 20`;
+          and r.data->>'conversationId'=${hilo} and (r.data->>'gestionId'=o.id
+          ${alcance?.cotizacionId ? sql`or r.cotizacion_id=${alcance.cotizacionId}` : sql``}
+          ${alcance?.consultaId ? sql`or r.data->>'consultaId'=${alcance.consultaId}` : sql``}))`}
+      ${alcance?.cotizacionId && !alcance.historico ? sql`and not exists(select 1 from comercial_evento pausa
+        where pausa.organization_id=o.organization_id and pausa.cotizacion_id=${alcance.cotizacionId}
+        and pausa.action='continuidad_propuesta' and pausa.data->>'operacion'='posponer'
+        and pausa.created_at>=m.created_at)` : sql``}
+    order by m.created_at desc,o.id desc`;
+}
+
+export async function permisosGestion(sql:TransactionSql,org:string,hilo:string,contacto:string,id?:string) {
+  return sql`${evidenciaGestion(sql,org,hilo,contacto,undefined,id)} limit 20`;
+}
+
+/** Nombre del proyecto acreditado por el evento de creación de la propuesta. */
+export function proyectoCotizacion(sql:Sql|TransactionSql,org:Fragment,cotizacion:Fragment) {
+  return sql`(select preparacion.data->>'proyecto' from comercial_evento preparacion
+    where preparacion.organization_id=${org} and preparacion.cotizacion_id=${cotizacion}
+      and preparacion.action='preparar' and preparacion.data->>'proyecto' is not null
+    order by preparacion.created_at desc,preparacion.id desc limit 1)`;
+}
+
+/** Reserva el aviso ante una entrada posterior que todavía puede cambiar el permiso. */
+export function entradaPendienteDeAviso(sql:Sql|TransactionSql,org:Fragment,hilo:Fragment,desde:Fragment) {
+  return sql`exists(select 1 from message nuevo where nuevo.organization_id=${org}
+    and nuevo.conversation_id=${hilo} and nuevo.direction='in' and nuevo.scope_kind='commercial'
+    and nuevo.created_at>${desde}
+    and not exists(select 1 from dispatch d join zernio_whatsapp_outbox respuesta
+      on respuesta.organization_id=d.organization_id and respuesta.conversation_id=d.conversation_id
+      and respuesta.source_dispatch_id=d.id and respuesta.status='completado'
+      where d.organization_id=nuevo.organization_id and d.conversation_id=nuevo.conversation_id
+        and d.scope_kind='commercial' and d.status='entregado' and d.message_ids ? nuevo.id))`;
 }
 
 async function estadoGestion(sql:TransactionSql,org:string,hilo:string,contacto:string,proyecto:string) {
@@ -130,7 +167,7 @@ export async function evaluarSeguimiento(sql:TransactionSql,id:string,ahora=new 
       and destino.id=aviso.conversation_id where aviso.organization_id=d.organization_id and destino.contact_id=c.contact_id
       and aviso.request_key<>${PREFIJO+id}
       and (aviso.request_key like 'comercial-aviso:%' or aviso.request_key like 'comercial-resolucion:%'
-        or aviso.request_key like 'comercial-seguimiento:%')
+        or aviso.request_key like 'comercial-seguimiento:%' or aviso.request_key like 'comercial-pago:%')
       and (aviso.status in ('pendiente','procesando','retenido','incierto') or
         (aviso.status='completado' and aviso.updated_at>${new Date(ahora.getTime()-2*HORA_SEGUIMIENTO_MS).toISOString()}))) as aviso_reciente
     from dispatch d join conversation c on c.organization_id=d.organization_id and c.id=d.conversation_id

@@ -48,6 +48,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
   const general=process.env.CLIP_GENERAL_TEST==='1';
   let plantillaCompatible=!general;
   let versionObjetivo=1;
+  let aceptarContextual=false;
   const urlPago='https://pago.clip.mx/'+clipId, appPublica='https://vocero.example.com';
   let clipPosts=0, clipGets=0, consultaFalla=false, pruebaConcurrente=false, unix=Date.now();
   let checkout: Record<string,unknown>={}, proveedorModo='normal', pagoEstado='approved';
@@ -110,6 +111,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
   });
   function modelReply(body:{model:string;messages:{role:string;content:string}[]}) {
     const tool=(name:string,args:Record<string,unknown>)=>({role:'assistant',content:null,tool_calls:[{id:`${phase}-${modelStep}`,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+    const evidencia=body.messages.findLast(m=>m.role==='user')?.content;
     if(body.model==='fixture-es-mx'){
       expect(body.messages[0]?.content).toEqual(expect.arrayContaining([
         expect.objectContaining({type:'input_audio',input_audio:{data:expect.stringMatching(/^UklGR/),format:'wav'}}),
@@ -149,21 +151,24 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     if(phase==='oferta_cotizacion')
       return {role:'assistant',content:'¿Quieres que te prepare una cotización para tu catálogo de postres?'};
     if(phase==='cotizacion_confirmada'){
-      if(modelStep===1) return tool('comercial_preparar',{conceptos:[{productoId:'catalogo',cantidad:1}]});
+      if(modelStep===1) return tool('comercial_preparar',{conceptos:[{productoId:'catalogo',cantidad:1,modalidad:'alta_estandar'}],proyecto:'Catálogo de postres',evidencia});
       return {role:'assistant',content:'Preparé la cotización de tu catálogo de postres.'};
     }
     if(phase==='reset_cliente') return {role:'assistant',content:'Puedo ayudarte con tus servicios. ¿Qué te gustaría consultar?'};
     if(phase==='cotizacion'){
-      if(modelStep===1)return tool('comercial_preparar',{conceptos:[{productoId:'citas',cantidad:1}],especial:'Lavandería: servicios, precios y solicitudes de cita dentro del paquete base'});
+      if(modelStep===1)return tool('comercial_preparar',{conceptos:[{productoId:'citas',cantidad:1}],proyecto:'Lavandería',evidencia,nuevaNegociacion:true,especial:'Lavandería: servicios, precios y solicitudes de cita dentro del paquete base'});
       const prepared=body.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content)).find(m=>m.data?.cotizacionId);
       if(prepared)quote=prepared.data.cotizacionId;
-      if(modelStep===2)return tool('comercial_preparar',{conceptos:[{productoId:'citas',cantidad:1}],nuevaNegociacion:true}); // adversarial: misma intención, distinto tool id
-      if(modelStep===3)return tool('comercial_solicitar_aprobacion',{cotizacionId:quote,version:1,avisar:true});
+      if(modelStep===2)return tool('comercial_preparar',{conceptos:[{productoId:'citas',cantidad:1}],proyecto:'Lavandería',evidencia,nuevaNegociacion:true}); // adversarial: misma intención, distinto tool id
+      if(modelStep===3)return tool('comercial_solicitar_aprobacion',{cotizacionId:quote,version:1});
+      if(modelStep===4)return tool('comercial_decision',{operacion:'autorizar',gestion:'aviso_aprobacion',cotizacionId:quote,version:1,evidencia});
     }
     if(phase==='contratacion'){
-      if(modelStep===1)return tool('comercial_aceptar',{cotizacionId:quote,version:versionObjetivo});
-      if(modelStep===2)return tool('comercial_contratar',{cotizacionId:quote,version:versionObjetivo});
+      if(!aceptarContextual && modelStep===1)return tool('comercial_buscar_cotizaciones',{folio:quote.slice(0,8)});
+      if(modelStep===(aceptarContextual?1:2))return tool('comercial_aceptar',{cotizacionId:quote,version:versionObjetivo,...(aceptarContextual?{evidencia}:{})});
+      if(modelStep===(aceptarContextual?2:3))return tool('comercial_contratar',{cotizacionId:quote,version:versionObjetivo});
     }
+    if(phase==='clip' && general && modelStep===1)return tool('comercial_buscar_cotizaciones',{folio:quote.slice(0,8)});
     if(phase==='clip' && modelStep<=2) return tool('comercial_enlace_cobro',{cotizacionId:quote});
     if(phase==='clip_estado' && modelStep===1) return tool('comercial_consultar_cobro',{cotizacionId:quote});
     if(phase==='clip') return {role:'assistant',content:'Sigues con el pedido que ya contrataste. Consulta el enlace de Clip en esta conversación para continuar con ese mismo pedido. El pago todavía está pendiente de confirmación en Vocero.'};
@@ -238,7 +243,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
           return botMedia.GET(request,{params:Promise.resolve({mediaId:path.split('/').at(-1)!})});
         const handler=routes[path]?.[req.method??'GET'] as ((r:Request)=>Promise<Response>)|undefined;
         if(!handler)throw Error('Ruta sin puente: '+path);
-        if(pruebaClip && !pruebaConcurrente && path==='/api/bot/comercial' && req.method==='POST' &&
+        if(pruebaClip && !general && !pruebaConcurrente && path==='/api/bot/comercial' && req.method==='POST' &&
           ((automatico && phase==='contratacion' && JSON.parse(raw).action==='clip_enlace_automatico') ||
            (!automatico && phase==='clip' && JSON.parse(raw).action==='clip_enlace'))){
           pruebaConcurrente=true;
@@ -406,6 +411,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     const approval=await sql`select action,data from comercial_evento where cotizacion_id=${quote} and action in ('decidir','aviso_aprobacion')`;
     expect(approval.filter(e=>e.action==='decidir')).toHaveLength(1);expect(approval.filter(e=>e.action==='aviso_aprobacion')).toHaveLength(1);
     const jobs=await sql`select j.* from zernio_whatsapp_outbox j where request_key like 'comercial-aviso:%'`;expect(jobs).toHaveLength(1);
+    await sql`update zernio_whatsapp_outbox set not_before=clock_timestamp() where id=${jobs[0]!.id}`;
     await barrerEnviosWhatsAppZernio();
     const [notice]=await sql`select status,wa_message_id,text from message where id=${jobs[0]!.message_id}`;expect(notice!.status).toBe('sent');
     expect(notice!.text).toContain('Alcance aprobado: Lavandería: servicios, precios y solicitudes de cita dentro del paquete base');
@@ -424,7 +430,9 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       process.env.CLIP_CHECKOUT_PILOT_ORDER_ID=previsto;
     }
     if (pruebaMetodos && !general) activarMetodos();
-    phase='contratacion';await turn(envelope('aceptar','Sí, acepto explícitamente la propuesta aprobada de mi lavandería y quiero contratarla.'));
+    phase='contratacion';aceptarContextual=true;
+    await turn(envelope('aceptar','Quedémonos con ese alcance que me acaban de enviar. Arranquemos con eso.'));
+    aceptarContextual=false;
     state=await request('/api/comercial?conversationId='+conv,undefined,true);
     expect(state.pedidos,JSON.stringify(calls.filter(call=>call.action==='aceptar'||call.action==='contratar'))).toHaveLength(1);
     if (pruebaMetodos) {
@@ -614,6 +622,8 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
         expect(avisoNuevo?.id).toBeTruthy();
         await admin({action:'decidir',conversationId:cuarto,cotizacionId:quote,version:1,decision:'aprobar',motivo:'Proyecto general aprobado en DEV'});
         await prepararAvisosComerciales();
+        await sql`update zernio_whatsapp_outbox set not_before=clock_timestamp() where conversation_id=${cuarto}
+          and request_key like 'comercial-aviso:%'`;
         await barrerEnviosWhatsAppZernio();
         const [avisoEnviado]=await sql`select status from message where conversation_id=${cuarto} and id in
           (select message_id from zernio_whatsapp_outbox where request_key like 'comercial-aviso:%')`;
@@ -744,8 +754,8 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
         const antes=calls.length;
         const cotizacionesAntes=await sql`select count(*)::int as n from comercial_cotizacion`;
         await turn(otroCliente(5,'luk-as01-respuesta','Sii por favor'));
-        expect(calls.slice(antes).filter(c=>c.status===422&&c.action==='preparar')).toMatchObject([{code:'falta_solicitud_comercial'}]);
-        expect(checks.at(-1)?.respuesta).toMatch(/no quedó confirmado/);
+        expect(calls.slice(antes).filter(c=>c.action==='preparar')).toHaveLength(0);
+        expect(checks.at(-1)?.respuesta).not.toMatch(/quedó registrada|preparé la cotización/);
         expect(await sql`select count(*)::int as n from comercial_cotizacion`).toEqual(cotizacionesAntes);
         const productos=(await request('/api/comercial',undefined,true)).productos;
         const producto=productos.find((p:{id:string})=>p.id==='catalogo');
@@ -768,7 +778,9 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
         const nuevasConfirmadas=await sql`select q.id,q.estado,v.snapshot from comercial_cotizacion q join comercial_version v
           on v.organization_id=q.organization_id and v.cotizacion_id=q.id and v.version=q.version
           where q.organization_id=${org} and q.conversation_id=${conv}`;
-        expect(nuevasConfirmadas).toMatchObject([{estado:'aprobada',snapshot:{unico:249000}}]);
+        expect(nuevasConfirmadas).toMatchObject([{estado:'pendiente',snapshot:{unico:249000,requiereAprobacion:true}}]);
+        await admin({action:'decidir',conversationId:conv,cotizacionId:nuevasConfirmadas[0]!.id,version:1,
+          decision:'aprobar',motivo:'Alta estándar y alcance cotejados en DEV'});
         const publicado=await admin({action:'ficha_borrador',producto:{...ficha,unico:260000}});
         await admin({action:'ficha_publicar',productoId:'catalogo',revision:publicado.revision});
         const conservadas=await sql`select snapshot from comercial_version where organization_id=${org} and cotizacion_id=${nuevasConfirmadas[0]!.id}`;
@@ -792,7 +804,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
         expect(modelStep).toBe(0);
         expect(checks.at(-1)?.respuesta).toMatch(/límite de atención/);
         report.lukAs01={multimedia:'imagen con pie, binario aislado, retención y un despacho',
-          respuesta422:'falta_solicitud_comercial, una escritura rechazada y una respuesta',
+          respuestaSinEvidencia:'el intento sin evidencia no llega a Vocero y no crea cotización',
           valida:'una cotización tras oferta inequívoca, sin consentimiento de aviso implícito',
           moto:'dos publicaciones, borrador invisible al bot y snapshot anterior intacto',
           consumo:'concurrencia, aislamiento, costos informados y estimados, y bloqueo antes de llamar al modelo'};

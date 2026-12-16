@@ -622,12 +622,14 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
         expect(avisoNuevo?.id).toBeTruthy();
         await admin({action:'decidir',conversationId:cuarto,cotizacionId:quote,version:1,decision:'aprobar',motivo:'Proyecto general aprobado en DEV'});
         await prepararAvisosComerciales();
-        await sql`update zernio_whatsapp_outbox set not_before=clock_timestamp() where conversation_id=${cuarto}
+        await sql`update zernio_whatsapp_outbox set not_before=clock_timestamp()-interval '1 second' where conversation_id=${cuarto}
           and request_key like 'comercial-aviso:%'`;
-        await barrerEnviosWhatsAppZernio();
-        const [avisoEnviado]=await sql`select status from message where conversation_id=${cuarto} and id in
-          (select message_id from zernio_whatsapp_outbox where request_key like 'comercial-aviso:%')`;
-        expect(avisoEnviado?.status).toBe('sent');
+        await vi.waitFor(async()=>{
+          await barrerEnviosWhatsAppZernio();
+          const [avisoEnviado]=await sql`select status from message where conversation_id=${cuarto} and id in
+            (select message_id from zernio_whatsapp_outbox where request_key like 'comercial-aviso:%')`;
+          expect(avisoEnviado?.status).toBe('sent');
+        },{timeout:5_000,interval:50});
         phase='reset_cliente';
         await turn(otroCliente(4,'cliente-sin-reset','/reset'));
         expect(resetInvocado).toBe(false);

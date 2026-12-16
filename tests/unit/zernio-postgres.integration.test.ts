@@ -10,6 +10,11 @@ import { procesarEntranteWhatsAppZernio } from "@/server/zernio/whatsapp-ingesta
 import { POST } from "@/app/api/webhooks/zernio-whatsapp/route";
 import { POST as botHandoff } from "@/app/api/bot/handoff/route";
 import { POST as botMessages } from "@/app/api/bot/messages/route";
+import { GET as botAvailability } from "@/app/api/bot/availability/route";
+import { POST as botBooking } from "@/app/api/bot/bookings/route";
+import { GET as leerNota } from "@/app/api/zernio/voice/[archivo]/route";
+import { listBookingsInRange } from "@/server/agenda/queries";
+import { addDaysISO, todayInTz, zonedWallClockToUtc } from "@/lib/time/slots";
 import { tanda as tandaDespachos } from "@/server/dispatch/worker";
 import { tomarPendientes } from "@/server/dispatch/outbox";
 import { finalizarConPendientes } from "@/server/dispatch/transaccion";
@@ -513,6 +518,84 @@ describe.skipIf(!habilitado)("PostgreSQL real aislado — WhatsApp Zernio", () =
       process.env.ZERNIO_WHATSAPP_ENABLED = "false";
       process.env.ZERNIO_NEA_AUTO_ENABLED = "false";
     }
+  });
+
+  it("Agenda persiste la elección de las 16:00 y la muestra en el día de México", async () => {
+    vi.stubEnv("AGENDA", "true");
+    try {
+      await procesarEntranteWhatsAppZernio(evento("agenda_valida", "wamid_agenda_valida"));
+      const [c] = await sql`select conversation_id from message where organization_id=${org} and wa_message_id='wamid_agenda_valida'`;
+      const zona = "America/Mexico_City";
+      const fecha = addDaysISO(todayInTz(new Date(),zona), 1);
+      const horario = Object.fromEntries(["mon","tue","wed","thu","fri","sat","sun"].map(d=>[d,[{start:"12:00",end:"18:00"}]]));
+      await sql`insert into calendar_settings(id,organization_id,weekly_hours,timezone,slot_minutes,min_notice_hours,max_days_ahead)
+        values('agenda-voz-dev',${org},${JSON.stringify(horario)}::jsonb,${zona},30,2,7)`;
+      const inicio = zonedWallClockToUtc(fecha,"16:00",zona)!.toISOString();
+      const disponibilidad = await botAvailability(new Request(`http://localhost/api/bot/availability?conversationId=${c!.conversation_id}&date=${fecha}&limit=48`));
+      expect(disponibilidad.status).toBe(200);
+      expect((await disponibilidad.json()).slots).toEqual(expect.arrayContaining([expect.objectContaining({startUtc:inicio})]));
+      const respuesta = await botBooking(new Request("http://localhost/api/bot/bookings", {method:"POST",
+        headers:{"content-type":"application/json"},body:JSON.stringify({conversationId:c!.conversation_id,startUtc:inicio})}));
+      expect(respuesta.status).toBe(201);
+      const {bookingId} = await respuesta.json();
+      expect(bookingId).toBeTruthy();
+      expect((await listBookingsInRange(org,{from:fecha,to:fecha})).bookings.map(b=>b.id)).toContain(bookingId);
+      expect((await sql`select id from booking where organization_id=${org} and id=${bookingId}`)).toHaveLength(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("voz comercial retenida entrega audio y texto una vez y protege fallos inciertos", async () => {
+    detenerEnviosWhatsAppZernio();
+    vi.stubEnv("APP_BASE_URL", "https://vocero.example.com");
+    vi.stubEnv("BOT_API_KEY", "clave-ficticia-voz-dev");
+    vi.stubEnv("ZERNIO_NEA_VOZ_SALIENTE", "true");
+    vi.stubEnv("ZERNIO_NEA_AUTO_ENABLED", "true");
+    try {
+      await procesarEntranteWhatsAppZernio(evento("voz_valida", "wamid_voz_valida"));
+      const [c] = await sql`select conversation_id from message where organization_id=${org} and wa_message_id='wamid_voz_valida'`;
+      const hilo = String(c!.conversation_id);
+      await sql`update conversation set ai_enabled=true,handoff_at=null,handoff_pending_message_id=null,last_inbound_at=now(),
+        channel_thread_ref='hilo_ficticio' where id=${hilo}`;
+      await sql`insert into agent_profile(id,organization_id,enabled) values ('agente-voz-dev',${org},true)
+        on conflict(organization_id) do update set enabled=true`;
+      await sql`insert into dispatch(id,organization_id,conversation_id,status,first_message_at,last_message_at,message_ids)
+        values('voz-origen-dev',${org},${hilo},'entregado',now(),now(),'[]'::jsonb)`;
+      const nota = Buffer.alloc(512_000);
+      nota.write("OggS"); nota.write("OpusHead",28); nota[37]=1;
+      const texto = "La propuesta queda en $1,799 MXN de pago único. ".repeat(11);
+      for (const modo of ["mixta","rechazo","incierta"]) {
+        vi.stubEnv("ZERNIO_WHATSAPP_ENABLED", "false");
+        const messageId = await encolarEnvioWhatsAppZernio({organizationId:org,conversationId:hilo,accountRef:cuenta,
+          threadRef:"hilo_ficticio",text:texto,requestKey:`nea:voz-${modo}`,aiGenerated:true,sourceDispatchId:"voz-origen-dev",nota,notaConTexto:true});
+        detenerEnviosWhatsAppZernio();
+        expect((await sql`select type from message where id=${messageId}`)[0]?.type).toBe("audio");
+        const [job] = await sql`select id from zernio_whatsapp_outbox where message_id=${messageId}`;
+        const llamadas:Record<string,unknown>[] = [];
+        vi.stubGlobal("fetch",vi.fn(async (_url,init) => {
+          const payload = JSON.parse(String(init.body)); llamadas.push(payload);
+          if (payload.voiceNote && modo === "mixta") {
+            const url = new URL(payload.attachmentUrl);
+            const respuesta = await leerNota(new Request(url),{params:Promise.resolve({archivo:url.pathname.split("/").at(-1)!})});
+            expect(respuesta.status).toBe(200);
+            expect((await respuesta.arrayBuffer()).byteLength).toBe(nota.length);
+          }
+          if (payload.voiceNote && modo === "incierta") throw new Error("timeout");
+          if (payload.voiceNote && modo === "rechazo") return Response.json({error:"invalid media"},{status:415});
+          return Response.json({success:true,data:{messageId:`wamid_${modo}_${llamadas.length}`}});
+        }));
+        vi.stubEnv("ZERNIO_WHATSAPP_ENABLED", "true");
+        await liberarSalidaZernio(String(job!.id));
+        await liberarSalidaZernio(String(job!.id));
+        const [hijo] = await sql`select id from zernio_whatsapp_outbox where request_key=${`nea:voz-${modo}:texto`}`;
+        expect(Boolean(hijo),JSON.stringify({modo,llamadas})).toBe(modo === "mixta");
+        if (hijo) await liberarSalidaZernio(String(hijo.id));
+        expect(llamadas[0]).toMatchObject({voiceNote:true,attachmentType:"audio"});
+        expect(llamadas).toHaveLength(modo === "incierta" ? 1 : 2);
+        if (modo !== "incierta") expect(llamadas[1]).toMatchObject({message:texto});
+        expect((await sql`select status from zernio_whatsapp_outbox where id=${job!.id}`)[0]?.status)
+          .toBe(modo === "incierta" ? "incierto" : "completado");
+      }
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
   });
 
 });

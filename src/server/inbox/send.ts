@@ -488,6 +488,7 @@ export async function sendText(input: {
   sourceDispatchId?: string;
   handoffReason?: string;
   nota?: Buffer;
+  notaConTexto?: boolean;
 }): Promise<SendResult> {
   const target = await prepareSend(
     input.conversationId,
@@ -525,6 +526,7 @@ export async function sendText(input: {
       threadRef: target.conversation.channelThreadRef!, text, requestKey: input.requestKey,
       sourceDispatchId: input.sourceDispatchId,
       nota: input.aiGenerated && input.sourceDispatchId && !input.handoffReason ? input.nota : undefined,
+      notaConTexto: input.notaConTexto,
       ...(input.aiGenerated ? { aiGenerated: true, handoffReason: input.handoffReason } : {}) });
     return { messageId, ...(input.handoffReason ? { handoffManaged: true } : {}) };
   }

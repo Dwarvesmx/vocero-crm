@@ -34,6 +34,7 @@ export async function encolarEnvioWhatsAppZernio(input: {
   organizationId: string; conversationId: string; accountRef: string;
   threadRef: string; text: string; requestKey: string; aiGenerated?: boolean; handoffReason?: string; sourceDispatchId?: string;
   nota?: Buffer;
+  notaConTexto?: boolean;
 }) {
   const db = getDb();
   const buscar = async () => (await db.select({ job: schema.zernioWhatsappOutbox, text: schema.message.text, scope: schema.message.scopeKind, aiGenerated: schema.message.aiGenerated })
@@ -98,7 +99,7 @@ export async function encolarEnvioWhatsAppZernio(input: {
         archivoNota = id;
         await tx.insert(schema.mediaAsset).values({ id, organizationId: input.organizationId, kind: "audio",
           fileName: "nota.ogg", mimeType: "audio/ogg", fileSize: input.nota.length, storagePath: path,
-          fetchStatus: "available", payload: { notaZernio: true, voice: true } });
+          fetchStatus: "available", payload: { notaZernio: true, voice: true, conTexto: input.notaConTexto === true } });
         notaId = id;
       } else console.info("voz_zernio_fallback alojamiento");
     }

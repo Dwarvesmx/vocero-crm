@@ -66,8 +66,9 @@ try{
  } else if(process.argv.includes("--luk-as02-decisiones")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts",
    "-t","LUK-AS02 decisión contextual|LUK-AS02 revoca"],local);
- } else if(process.argv.includes("--luk-as02-continuidad")){
-  ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts",
+ } else if(process.argv.includes("--luk-as02-continuidad") || process.argv.includes("--luk-as02-agenda-voz")){
+  const agendaVoz=process.argv.includes("--luk-as02-agenda-voz");
+  if(!agendaVoz) ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts",
    "-t","LUK-AS02 pospone|LUK-AS02 revoca"],local);
   const origen=postgres(dsn,{max:1,onnotice(){}});
   try{await origen`create database vocero_zernio_test`;}finally{await origen.end();}
@@ -75,7 +76,7 @@ try{
   const zernio=postgres(zernioDsn,{max:1,onnotice(){}});
   try{await migrate(drizzle(zernio),{migrationsFolder:resolve("drizzle")});}finally{await zernio.end();}
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/zernio-postgres.integration.test.ts",
-   "-t","ingesta de texto|contrato bot conserva|retiene la pausa|conserva tres mensajes"],{...local,DATABASE_URL:zernioDsn,
+   "-t","ingesta de texto|contrato bot conserva|retiene la pausa|conserva tres mensajes"+(agendaVoz ? "|Agenda persiste|voz comercial retenida" : "")],{...local,DATABASE_URL:zernioDsn,
     VOCERO_TEST_POSTGRES:"1",VOCERO_TEST_PGDATA:data});
  } else if(process.argv.includes("--luk-as02-cierre")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","ECP y bandeja|LUK-AS02 conserva"],local);

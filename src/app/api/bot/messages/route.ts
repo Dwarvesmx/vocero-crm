@@ -25,6 +25,7 @@ const bodySchema = z.object({
   dispatchId: z.string().min(1).max(128).optional(),
   handoffReason: z.string().max(128).optional(),
   notaOgg: z.string().max(Math.ceil(MAX_NOTA_BYTES / 3) * 4).optional(),
+  notaConTexto: z.boolean().optional(),
 });
 
 /**
@@ -95,6 +96,7 @@ export async function POST(req: Request) {
       ...(body.data.handoffReason ? { handoffReason: toHandoffReason(body.data.handoffReason) } : {}),
       requestKey: body.data.responseId ? `nea:${body.data.responseId.toLowerCase()}` : undefined,
       nota: body.data.responseId && body.data.dispatchId && !body.data.handoffReason ? notaOgg(body.data.notaOgg) : undefined,
+      notaConTexto: body.data.notaConTexto,
     });
     return Response.json({ messageId: result.messageId, ...(result.handoffManaged ? { handoffManaged: true } : {}) });
   } catch (err) {

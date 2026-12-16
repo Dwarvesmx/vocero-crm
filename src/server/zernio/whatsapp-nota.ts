@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { LIMITE_AUDIO_WHATSAPP } from "./whatsapp-limites";
 
-export const MAX_NOTA_BYTES = 400_000;
+export const MAX_NOTA_BYTES = LIMITE_AUDIO_WHATSAPP;
 export const NOTA_TTL_MS = 15 * 60_000;
 
 export function notaOgg(valor?: string): Buffer | undefined {

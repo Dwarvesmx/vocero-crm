@@ -3,8 +3,10 @@ import {authorizeDemoDelivery} from "@/server/demo-center/infra/delivery";
 import { and, eq, lte,notInArray,sql } from "drizzle-orm";
 import { publish } from "@/server/events/bus";
 import { getDb, schema } from "@/lib/db";
+import { newId } from "@/lib/db/ids";
 import { descifrar } from "./whatsapp-credenciales";
-import { enviarTextoWhatsAppZernio } from "./whatsapp-envio";
+import { enviarNotaWhatsAppZernio, enviarTextoWhatsAppZernio } from "./whatsapp-envio";
+import { urlNotaOgg } from "./whatsapp-nota";
 
 /** El commit de iniciado es el límite conservador de cancelación.
  * Comparte los bloqueos de fila con UPDATE de pausa, perfil y credenciales.
@@ -59,7 +61,11 @@ export async function autorizarSalidaZernio(id: string) {
     const credentials = descifrar(cred!);
     const [started] = await tx.update(schema.zernioWhatsappOutbox).set({ status: "iniciado", attempts: job.attempts + 1,
       leasedUntil: new Date(now.getTime() + 120000), updatedAt: now }).where(eq(schema.zernioWhatsappOutbox.id, id)).returning();
-    return { job: started!, text: msg!.text!, credentials };
+    const [adjunto] = msg?.type === "audio" && msg.mediaAssetId ? await tx.select({payload:schema.mediaAsset.payload})
+      .from(schema.mediaAsset).where(and(eq(schema.mediaAsset.id,msg.mediaAssetId),
+        eq(schema.mediaAsset.organizationId,job.organizationId))).limit(1) : [];
+    const nota = adjunto?.payload as {notaZernio?:boolean;conTexto?:boolean} | undefined;
+    return { job: started!, text: msg!.text!, credentials, nota: nota?.notaZernio ? nota : undefined };
   });
 }
 
@@ -67,10 +73,22 @@ export async function liberarSalidaZernio(id: string) {
   const authorized = await autorizarSalidaZernio(id);
   if (!authorized) return;
   const { job, text, credentials } = authorized;
-  let wamid: string;
+  const nota = "nota" in authorized ? authorized.nota : undefined;
+  const jobNota = "nota" in authorized ? authorized.job : undefined;
+  const destino = { token: credentials.token, cuentaAutorizada: job.accountRef, conversationId: job.threadRef };
+  let wamid: string | undefined;
+  let enviadoAudio = false;
   try {
-    wamid = await enviarTextoWhatsAppZernio({ token: credentials.token, cuentaAutorizada: job.accountRef,
-      conversationId: job.threadRef, texto: text, idempotencyKey: job.requestKey });
+    const url = nota && jobNota && process.env.ZERNIO_NEA_VOZ_SALIENTE === "true" ? urlNotaOgg(jobNota.messageId, jobNota.createdAt) : null;
+    if (url) {
+      try {
+        wamid = await enviarNotaWhatsAppZernio({ ...destino, attachmentUrl: url, idempotencyKey: `${job.requestKey}:voz` });
+        enviadoAudio = true;
+      } catch (error) {
+        if (!(error instanceof MetaApiError) || ![400, 413, 415, 422].includes(error.status)) throw error;
+      }
+    }
+    wamid ??= await enviarTextoWhatsAppZernio({ ...destino, texto: text, idempotencyKey: job.requestKey });
   } catch(error) {
     if(('demo' in authorized && authorized.demo) && error instanceof MetaApiError && [400,401,403,404,422].includes(error.status)){
       await getDb().transaction(async tx=>{
@@ -90,7 +108,19 @@ export async function liberarSalidaZernio(id: string) {
       paused = true;
       await tx.update(schema.conversation).set({ aiEnabled: false, handoffAt: new Date(), handoffReason: job.handoffReason as typeof conv.handoffReason, handoffPendingMessageId: null, updatedAt: new Date() }).where(eq(schema.conversation.id, conv.id));
     }
-    if (done) await tx.update(schema.message).set({ status: "sent", waMessageId: wamid, error: null }).where(eq(schema.message.id, job.messageId));
+    if (done) {
+      await tx.update(schema.message).set({ status: "sent", waMessageId: wamid, error: null,
+        ...(nota && !enviadoAudio ? {type:"text" as const,mediaAssetId:null} : {}) }).where(eq(schema.message.id, job.messageId));
+      if (enviadoAudio && nota?.conTexto && jobNota) {
+        const messageId = newId("message");
+        await tx.insert(schema.message).values({ id:messageId, organizationId:job.organizationId,
+          conversationId:job.conversationId, direction:"out", type:"text", text, status:"pending", origin:"ai", aiGenerated:true });
+        await tx.insert(schema.zernioWhatsappOutbox).values({ id:newId("dispatch"), organizationId:job.organizationId,
+          conversationId:job.conversationId, messageId, accountRef:job.accountRef, threadRef:job.threadRef,
+          requestKey:`${job.requestKey}:texto`, sourceDispatchId:jobNota.sourceDispatchId,
+          commercialRouteGeneration:jobNota.commercialRouteGeneration, status:"retenido" });
+      }
+    }
     return { paused, done: Boolean(done) };
   });
   if (!result.done || ('demo' in authorized && authorized.demo)) return;

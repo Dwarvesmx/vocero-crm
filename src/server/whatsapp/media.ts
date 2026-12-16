@@ -183,10 +183,25 @@ export async function downloadGraphMedia(
       res.status === 404 || res.status === 410
     );
   }
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.byteLength > maxBytes) {
-    throw new MediaFetchError("El adjunto excede el límite de tamaño", true);
+  if (!res.body) throw new MediaFetchError("Meta entregó un adjunto vacío");
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel();
+        throw new MediaFetchError("El adjunto excede el límite de tamaño", true);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
   }
+  const buf = Buffer.concat(chunks, bytes);
   return {
     data: buf,
     mimeType: meta.mime_type ?? res.headers.get("content-type"),

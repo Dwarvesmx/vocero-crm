@@ -128,3 +128,7 @@ Compartir la URL de este índice y pedir consultar sus enlaces antes de una tare
 2026-11-06: Fase 2B en desarrollo local coordinado CRM/Nea autorizado; frontera de contrato inicial implementada, circuito externo pendiente. [Dependencias y alcance](demo-center/09_FASE_2B.md).
 
 2026-11-06: DC-F2B-07 PROBADO localmente: aislamiento comercial y despacho demo con outbox compartido, confirmaciones y conciliación mediante transporte controlado. WhatsApp real y activación externa pendientes. [Registro y evidencia](demo-center/09_FASE_2B.md).
+
+### LUK-AS02 · Multimedia entrante y recuperación documental
+
+Vocero conserva el original en el almacenamiento de medios existente y separa el límite de imágenes WhatsApp del de documentos. Nea consulta PDF por página, XLSX por hoja y texto por fragmento. El listado de archivos anteriores está restringido a la conversación comercial y a los originales vigentes. El conocimiento documental admite paginación bajo demanda; MOTO-01 mantiene autoridad sobre las condiciones comerciales. Regresión con PostgreSQL aislado y pruebas sintéticas de Nea. Esta entrega no agrega migraciones. Desplegar Vocero antes de Nea y revertir en orden inverso.

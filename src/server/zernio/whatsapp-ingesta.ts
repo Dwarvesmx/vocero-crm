@@ -1,3 +1,4 @@
+import { LEASE_MS } from "@/server/webhooks/eventos";
 import {getSql} from "@/lib/db";
 import {applyStatusUpdate} from "@/server/inbox/status";
 import { ingestInboundMessage } from "@/server/inbox/ingest";
@@ -14,28 +15,41 @@ import { limiteAdjuntoComercial, LIMITE_DOCUMENTO_COMERCIAL } from "./whatsapp-l
 
 async function descargarAdjunto(token: string, cuenta: string, mediaId: string, limite: number) {
   const query = new URLSearchParams({ accountId: cuenta });
-  const r = await fetch(`${ZERNIO_BASE}/whatsapp/media/${encodeURIComponent(mediaId)}?${query}`, {
-    headers: { Authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(8000), cache: "no-store",
-  });
-  if (r.status === 429 || r.status >= 500) throw new Error("Descarga de Zernio temporalmente no disponible");
-  if (!r.ok || !r.body) return null;
-  if (Number(r.headers.get("Content-Length")) > limite) {
-    await r.body.cancel();
-    return "tamano" as const;
-  }
-  const reader = r.body.getReader();
-  const partes: Uint8Array[] = [];
-  let bytes = 0;
+  // La transferencia de documentos puede continuar mientras reciba datos.
+  // Conserva un margen dentro del lease para persistir y cerrar el evento.
+  const silencio = 8000;
+  const control = new AbortController();
+  let idle = setTimeout(() => control.abort(), silencio);
+  const renovar = () => { clearTimeout(idle); idle = setTimeout(() => control.abort(), silencio); };
+  const total = setTimeout(() => control.abort(), LEASE_MS - silencio);
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.length;
-      if (bytes > limite) { await reader.cancel(); return "tamano" as const; }
-      partes.push(value);
+    const r = await fetch(`${ZERNIO_BASE}/whatsapp/media/${encodeURIComponent(mediaId)}?${query}`, {
+      headers: { Authorization: "Bearer " + token }, redirect: "error", signal: control.signal, cache: "no-store",
+    });
+    if (r.status === 429 || r.status >= 500) throw new Error("Descarga de Zernio temporalmente no disponible");
+    if (!r.ok || !r.body) return null;
+    if (Number(r.headers.get("Content-Length")) > limite) {
+      await r.body.cancel();
+      return "tamano" as const;
     }
-  } finally { reader.releaseLock(); }
-  return { archivo: Buffer.concat(partes), mime: r.headers.get("Content-Type")?.split(";")[0]?.trim() ?? "" };
+    const reader = r.body.getReader();
+    const partes: Uint8Array[] = [];
+    let bytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        renovar();
+        bytes += value.length;
+        if (bytes > limite) { await reader.cancel(); return "tamano" as const; }
+        partes.push(value);
+      }
+    } finally { reader.releaseLock(); }
+    return { archivo: Buffer.concat(partes, bytes), mime: r.headers.get("Content-Type")?.split(";")[0]?.trim() ?? "" };
+  } finally {
+    clearTimeout(idle);
+    clearTimeout(total);
+  }
 }
 
 const ADJUNTO_NO_DISPONIBLE = "[Adjunto no disponible]";
@@ -45,9 +59,20 @@ function identificarAdjunto(archivo: Buffer, mime: string, tipo: string, nombre:
   const firma = mimeComprobante(archivo);
   if (tipo === "image" && (firma === "image/jpeg" || firma === "image/png"))
     return { kind: "image" as const, mimeType: firma };
-  if (tipo === "audio" && archivo.subarray(0, 4).toString() === "OggS" && archivo.subarray(0, 64).includes("OpusHead"))
-    return { kind: "audio" as const, mimeType: "audio/ogg" };
+  if (tipo === "audio") {
+    const cabecera = archivo.subarray(0, 12);
+    const ogg = cabecera.toString("ascii", 0, 4) === "OggS" && archivo.subarray(0, 64).includes("OpusHead");
+    const mp3 = mime === "audio/mpeg" && (cabecera.toString("ascii", 0, 3) === "ID3" ||
+      (cabecera[0] === 0xff && ((cabecera[1] ?? 0) & 0xe0) === 0xe0));
+    const mp4 = mime === "audio/mp4" && cabecera.toString("ascii", 4, 8) === "ftyp";
+    const aac = mime === "audio/aac" && cabecera[0] === 0xff && ((cabecera[1] ?? 0) & 0xf6) === 0xf0;
+    const amr = mime === "audio/amr" && cabecera.toString("ascii").startsWith("#!AMR");
+    if (ogg || mp3 || mp4 || aac || amr)
+      return { kind: "audio" as const, mimeType: ogg ? "audio/ogg" : mime };
+    return null;
+  }
   if (tipo !== "document" && tipo !== "file") return null;
+  if (firma === "image/jpeg" || firma === "image/png") return { kind: "document" as const, mimeType: firma };
   if (firma === "application/pdf") return { kind: "document" as const, mimeType: firma };
   const ext = nombre?.split(".").pop()?.toLowerCase();
   try {
@@ -107,14 +132,13 @@ export async function procesarEntranteWhatsAppZernio(payload: unknown): Promise<
     limit 2` : [];
   const hiloAutorizado = hilos.length === 1 && alcanceCobro(cred.organizationId, hilos[0]!.id);
   const nombre = multimedia ? candidato?.payload?.filename?.replace(/[\\/\x00-\x1f]/g, "_") ?? null : null;
-  const limite = multimedia && candidato?.type ? limiteAdjuntoComercial(candidato.type, nombre) : 0;
+  const limite = multimedia && candidato?.type ? limiteAdjuntoComercial(candidato.type) : 0;
   const resultado = (multimedia || hiloAutorizado) && mediaId && /^[A-Za-z0-9_-]+$/.test(mediaId)
     ? await descargarAdjunto(cred.token, accountRef, mediaId, Math.max(limite, hiloAutorizado ? MAX_COMPROBANTE : 0)) : null;
   const archivo = resultado === "tamano" ? null : resultado;
   const mimeRecibo = hiloAutorizado && archivo && archivo.archivo.length <= MAX_COMPROBANTE
     ? mimeComprobante(archivo.archivo) : null;
-  const limiteReal = archivo && candidato && (candidato.type === "document" || candidato.type === "file") &&
-    mimeComprobante(archivo.archivo) !== "application/pdf" ? LIMITE_DOCUMENTO_COMERCIAL : limite;
+  const limiteReal = limite;
   const excedido = resultado === "tamano" || Boolean(archivo && archivo.archivo.length > limiteReal);
   const formato = mimeRecibo
     ? { kind: mimeRecibo === "application/pdf" ? "document" as const : "image" as const, mimeType: mimeRecibo }
@@ -124,7 +148,7 @@ export async function procesarEntranteWhatsAppZernio(payload: unknown): Promise<
   const texto = multimedia && entrada.text?.trim().toLowerCase() === "[unsupported message]" ? null : entrada.text;
   const caption = (multimedia ? candidato?.payload?.caption : null) ?? texto;
   const rechazo = hiloAutorizado && !multimedia ? ADJUNTO_NO_DISPONIBLE :
-    excedido ? `[Adjunto supera el límite de ${(limiteReal || MAX_COMPROBANTE) / 1048576} MiB]` :
+    excedido ? `[Adjunto supera el límite de ${(limiteReal || MAX_COMPROBANTE) / 1_000_000} MB]` :
     archivo ? "[Formato de adjunto no admitido]" : ADJUNTO_NO_DISPONIBLE;
   if (!entrada.text && !hiloAutorizado && !multimedia) throw new Error("Mensaje de WhatsApp no soportado");
   await ingestInboundMessage({

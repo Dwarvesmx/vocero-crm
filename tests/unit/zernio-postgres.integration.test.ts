@@ -8,6 +8,7 @@ import { barrerEnviosWhatsAppZernio, detenerEnviosWhatsAppZernio, encolarEnvioWh
 import { listMessages, updateConversation } from "@/server/inbox/queries";
 import { procesarEntranteWhatsAppZernio } from "@/server/zernio/whatsapp-ingesta";
 import { POST } from "@/app/api/webhooks/zernio-whatsapp/route";
+import { GET as leerMedia } from "@/app/api/bot/media/[mediaId]/route";
 import { POST as botHandoff } from "@/app/api/bot/handoff/route";
 import { POST as botMessages } from "@/app/api/bot/messages/route";
 import { GET as botAvailability } from "@/app/api/bot/availability/route";
@@ -77,6 +78,57 @@ describe.skipIf(!habilitado)("PostgreSQL real aislado — WhatsApp Zernio", () =
 
   it("procesa la ingesta de texto con la base aislada", async () => {
     await expect(procesarEntranteWhatsAppZernio(evento("ev_debug", "wamid_debug"))).resolves.toBeUndefined();
+  });
+
+  it("persiste adjuntos extendidos del hilo y permite recuperar el original autorizado", async () => {
+    const proceso = (id: string, archivo: string, type = "document") => {
+      const base = evento(id, id);
+      return procesarEntranteWhatsAppZernio({ ...base, message: { ...base.message, attachments: [
+        { type, payload: { id, filename: archivo } },
+      ] } });
+    };
+    const pdf = Buffer.alloc(21 * 1024 * 1024);
+    pdf.write("%PDF-1.7");
+    const foto = Buffer.alloc(6 * 1024 * 1024);
+    foto.set([0xff, 0xd8, 0xff]);
+    const audio = Buffer.from("ID3audio-sintético");
+    vi.stubEnv("ZERNIO_NEA_MEDIA_ENABLED", "true");
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const esPdf = url.includes("pdf_extendido");
+      const esAudio = url.includes("audio_mp3");
+      const datos = esPdf ? pdf : esAudio ? audio : foto;
+      return new Response(new Uint8Array(datos), { headers: {
+        "Content-Type": esPdf ? "application/pdf" : esAudio ? "audio/mpeg" : "image/jpeg",
+        "Content-Length": String(datos.length),
+      } });
+    }));
+    try {
+      await proceso("pdf_extendido", "propuesta.pdf");
+      await proceso("foto_documental", "catalogo.jpg");
+      await proceso("foto_nativa", "catalogo.jpg", "image");
+      await proceso("audio_mp3", "consulta.mp3", "audio");
+      const rows = await sql`select m.id, m.wa_message_id, m.conversation_id, a.file_size from message m
+        left join media_asset a on a.id=m.media_asset_id where m.organization_id=${org}
+        and m.wa_message_id in ('pdf_extendido','foto_documental','foto_nativa','audio_mp3')`;
+      expect(rows).toHaveLength(4);
+      expect(rows.find(row => row.wa_message_id === "audio_mp3")!.file_size).toBe(audio.length);
+      const rowPdf = rows.find(row => row.wa_message_id === "pdf_extendido")!;
+      const rowFoto = rows.find(row => row.wa_message_id === "foto_documental")!;
+      expect(rowPdf.file_size).toBe(pdf.length);
+      expect(rowFoto.file_size).toBe(foto.length);
+      expect(rows.find(row => row.wa_message_id === "foto_nativa")!.file_size).toBeNull();
+      const leer = (id: string) => leerMedia(new Request("http://localhost/media"), { params: Promise.resolve({ mediaId: id }) });
+      const listado = await leer("zernio." + rowPdf.conversation_id);
+      expect((await listado.json()).documentos).toEqual([{ id: `zernio.${rowPdf.conversation_id}.${rowPdf.id}`, nombre: "propuesta.pdf" }]);
+      const original = await leer(`zernio.${rowPdf.conversation_id}.${rowPdf.id}`);
+      expect((await original.arrayBuffer()).byteLength).toBe(pdf.length);
+      const imagen = await leer(`zernio.${rowFoto.conversation_id}.${rowFoto.id}`);
+      expect((await imagen.arrayBuffer()).byteLength).toBe(foto.length);
+      expect((await leer(`zernio.cv_ajena.${rowPdf.id}`)).status).toBe(404);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("la ruta autenticada guarda en PostgreSQL y rechaza otra cuenta", async () => {

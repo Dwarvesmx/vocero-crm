@@ -11,11 +11,12 @@ export function validarDocumento(name: string, mime: string, data: Buffer, maxBy
     if (ext === "pdf" && data.subarray(0, 5).toString() !== "%PDF-")
         throw new Error("El archivo no es un PDF válido.");
     if (ext === "docx")
-        validarZip(data);
+        validarZip(data, maxBytes > MAX_DOCUMENT_BYTES ? maxBytes : 20 * 1024 * 1024,
+            maxBytes > MAX_DOCUMENT_BYTES ? maxBytes : 10 * 1024 * 1024);
     return { ext, mime: types[ext] };
 }
 /** Límites antes de descomprimir DOCX: no ZIP64, cifrado ni bombas ZIP. */
-function validarZip(b: Buffer) {
+function validarZip(b: Buffer, maxTotal: number, maxEntrada: number) {
     let end = -1;
     for (let i = b.length - 22; i >= Math.max(0, b.length - 65557); i--)
         if (b.readUInt32LE(i) === 0x06054b50) {
@@ -36,15 +37,13 @@ function validarZip(b: Buffer) {
         if (local + 30 > b.length || b.readUInt32LE(local) !== 0x04034b50 || ![0, 8].includes(method))
             throw new Error("DOCX inválido.");
         const start = local + 30 + b.readUInt16LE(local + 26) + b.readUInt16LE(local + 28);
-        if (start + compressed > pos || size > 10 * 1024 * 1024)
+        if (start + compressed > pos || size > maxEntrada || total + size > maxTotal)
             throw new Error("DOCX inválido o demasiado grande.");
         const body = b.subarray(start, start + compressed);
-        const inflated = method === 8 ? inflateRawSync(body, { maxOutputLength: 10 * 1024 * 1024 }) : body;
+        const inflated = method === 8 ? inflateRawSync(body, { maxOutputLength: Math.max(1, size) }) : body;
         if (inflated.length !== size)
             throw new Error("DOCX con tamaños inconsistentes.");
         total += size;
-        if (size > 10 * 1024 * 1024 || total > 20 * 1024 * 1024)
-            throw new Error("DOCX descomprimido demasiado grande.");
         if (b.subarray(pos + 46, pos + 46 + len).toString() === "word/document.xml")
             document = true;
         pos += 46 + len + b.readUInt16LE(pos + 30) + b.readUInt16LE(pos + 32);
@@ -73,14 +72,19 @@ export function fragmentarTexto(text: string) {
     }
     return chunks;
 }
+export async function extraerTextoDocx(name: string, mime: string, data: Buffer, maxBytes: number) {
+    if (validarDocumento(name, mime, data, maxBytes).ext !== "docx")
+        throw new Error("El archivo no es DOCX.");
+    const mammoth = await import("mammoth");
+    return (await mammoth.extractRawText({ buffer: data })).value;
+}
 export async function extraerDocumento(name: string, mime: string, data: Buffer, maxBytes = MAX_DOCUMENT_BYTES) {
     const { ext } = validarDocumento(name, mime, data, maxBytes);
     let text: string;
     if (ext === "txt")
         text = new TextDecoder("utf-8", { fatal: true }).decode(data);
     else if (ext === "docx") {
-        const mammoth = await import("mammoth");
-        text = (await mammoth.extractRawText({ buffer: data })).value;
+        text = await extraerTextoDocx(name, mime, data, maxBytes);
     }
     else {
         const { PDFParse } = await import("pdf-parse");

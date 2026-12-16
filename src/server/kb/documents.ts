@@ -74,7 +74,7 @@ export async function eliminarDocumento(org: string, id: string, space: string |
     await getDb().delete(schema.kbDocument).where(match(org, id, space));
 }
 /** Recuperación léxica en español. Solo documentos listos y habilitados de ESTA organización. */
-export async function buscarDocumentos(org: string, query: string, space: string | null = null) {
+export async function buscarDocumentos(org: string, query: string, space: string | null = null, offset = 0) {
     const terms = query.match(/[\p{L}\p{N}]{2,}/gu)?.slice(0, 24) ?? [];
     if (!terms.length)
         return [];
@@ -83,5 +83,5 @@ export async function buscarDocumentos(org: string, query: string, space: string
     return db.select({ documentId: schema.kbDocument.id, name: schema.kbDocument.name, chunkId: schema.kbEntry.id, text: schema.kbEntry.content })
         .from(schema.kbEntry).innerJoin(schema.kbDocument, eq(schema.kbEntry.documentId, schema.kbDocument.id))
         .where(and(entryScope(org, space), documentScope(org, space), eq(schema.kbDocument.status, "ready"), eq(schema.kbDocument.enabled, true), sql `to_tsvector('spanish',coalesce(${schema.kbEntry.content},'')) @@ websearch_to_tsquery('spanish',${search})`))
-        .orderBy(sql `ts_rank(to_tsvector('spanish',coalesce(${schema.kbEntry.content},'')),websearch_to_tsquery('spanish',${search})) desc`, schema.kbEntry.id).limit(6);
+        .orderBy(sql `ts_rank(to_tsvector('spanish',coalesce(${schema.kbEntry.content},'')),websearch_to_tsquery('spanish',${search})) desc`, schema.kbEntry.id).limit(6).offset(offset);
 }

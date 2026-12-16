@@ -8,8 +8,8 @@ describe("Notas de voz de Lukas", () => {
   it("conserva límites independientes por tipo de adjunto", () => {
     const mib = 1024 * 1024;
     expect(limiteAdjuntoComercial("image")).toBe(5 * mib);
-    expect(limiteAdjuntoComercial("document", "menú.PDF")).toBe(20 * mib);
-    expect(limiteAdjuntoComercial("document", "inventario.xlsx")).toBe(10 * mib);
+    expect(limiteAdjuntoComercial("document")).toBe(100_000_000);
+    expect(limiteAdjuntoComercial("file")).toBe(100_000_000);
     expect(limiteAdjuntoComercial("audio")).toBe(16 * mib);
   });
   it("usa URL HTTPS firmada, acotada a la nota y con vencimiento", () => {

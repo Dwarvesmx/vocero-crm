@@ -13,6 +13,9 @@ import { enviarNotaWhatsAppZernio, enviarTextoWhatsAppZernio } from "@/server/ze
 import { deleteMediaFile, saveMediaFile } from "@/server/whatsapp/media";
 import { urlNotaOgg } from "./whatsapp-nota";
 import { liberarSalidaZernio, recuperarSalidasInciertasZernio } from "./whatsapp-autorizacion";
+import { motivoBloqueoRespuestaAdmin } from "@/server/comercial/comunicacion-admin";
+import { prepararAlertasWhatsAppAdmin, rutaAlertaWhatsAppAdmin } from "@/server/comercial/notificacion-admin";
+import { prepararAvisosPreventivos, motivoBloqueoPreventivo } from "@/server/comercial/aviso-preventivo";
 import { prepararAvisosPago, rutaAvisoPago } from "@/server/comercial/notificaciones-pago";
 
 const RESERVA_MS = 120_000;
@@ -154,12 +157,16 @@ export async function procesarEnvioZernioReservado(job: Job) {
   const db = getDb();
   const resolucion = job.requestKey.startsWith("comercial-resolucion:");
   const seguimiento = job.requestKey.startsWith("comercial-seguimiento:");
-  const aviso = resolucion || seguimiento || job.requestKey.startsWith('comercial-aviso:');
+  const preventivo = job.requestKey.startsWith("comercial-preventivo:");
+  const respuestaAdmin = job.requestKey.startsWith("comercial-respuesta-admin:");
+  const alertaAdmin = job.requestKey.startsWith("admin-alerta-wa:");
+  const aviso = respuestaAdmin || alertaAdmin || preventivo || resolucion || seguimiento || job.requestKey.startsWith('comercial-aviso:');
   try {
+    const alerta = alertaAdmin ? await rutaAlertaWhatsAppAdmin(job) : null;
     const pago = job.requestKey.startsWith("comercial-pago:") ? await rutaAvisoPago(job) : null;
-    const bloqueo = job.requestKey.startsWith("comercial-clip:") ? await motivoBloqueoCobro(job) :
+    const bloqueo = alerta?.bloqueo ?? (job.requestKey.startsWith("comercial-clip:") ? await motivoBloqueoCobro(job) :
       job.requestKey.startsWith("comercial-spei:") ? await motivoBloqueoCobro(job, true) :
-      job.requestKey.startsWith("comercial-opciones:") ? await motivoBloqueoCobro(job, false, true) : pago?.bloqueo;
+      job.requestKey.startsWith("comercial-opciones:") ? await motivoBloqueoCobro(job, false, true) : pago?.bloqueo);
     if (bloqueo) {
       if (pago && ["ventana_cerrada", "sin_plantilla_aprobada", "permiso_pago_revocado", "decision_entrante_pendiente"].includes(bloqueo) && await aplazarAvisoPago(job,bloqueo)) return;
       await cancelarSalida(job,bloqueo);
@@ -173,14 +180,14 @@ export async function procesarEnvioZernioReservado(job: Job) {
       notaId: schema.mediaAsset.id }).from(schema.message).leftJoin(schema.mediaAsset, and(
       eq(schema.message.mediaAssetId, schema.mediaAsset.id), eq(schema.message.organizationId, schema.mediaAsset.organizationId)))
       .where(and(eq(schema.message.id, job.messageId), eq(schema.message.organizationId, job.organizationId))).limit(1);
-    if(msg?.scope && msg.scope!=="commercial")throw new MetaApiError("Ámbito no comercial",{status:400});
+    if (alertaAdmin ? msg?.scope!=="admin" : msg?.scope && msg.scope!=="commercial")throw new MetaApiError("Ámbito no comercial",{status:400});
     if (!msg?.text) throw new MetaApiError("Mensaje no disponible", { status: 400 });
-    if (aviso) {
+    if (aviso && !alertaAdmin) {
       const [vigente] = await db.select({id:schema.zernioWhatsappOutbox.id})
         .from(schema.zernioWhatsappOutbox).where(propietario(job)).limit(1);
       if (!vigente) return;
       const control = seguimiento ? await iniciarSeguimiento(job) : null;
-      const motivo = control ? control.motivo : resolucion ? await motivoBloqueoResolucion(job) : await motivoBloqueoAviso(job.id);
+      const motivo = control ? control.motivo : preventivo ? await motivoBloqueoPreventivo(job) : respuestaAdmin ? await motivoBloqueoRespuestaAdmin(job) : resolucion ? await motivoBloqueoResolucion(job) : await motivoBloqueoAviso(job.id);
       if (motivo==="decision_entrante_pendiente" || control?.reprogramar) {
         await db.update(schema.zernioWhatsappOutbox).set({status:"pendiente",leasedUntil:null,
           attempts:Math.max(0,job.attempts-1),notBefore:control?.reprogramar??new Date(Date.now()+10_000),updatedAt:new Date()})
@@ -215,7 +222,7 @@ export async function procesarEnvioZernioReservado(job: Job) {
         console.info("voz_zernio_fallback transporte_o_vigencia");
       }
     }
-    wamid ??= await enviarTextoWhatsAppZernio({ ...destino, texto: msg.text, idempotencyKey: job.requestKey, plantilla: pago?.plantilla });
+    wamid ??= await enviarTextoWhatsAppZernio({ ...destino, texto: msg.text, idempotencyKey: job.requestKey, plantilla: alerta?.plantilla ?? pago?.plantilla });
     const confirmado = await db.transaction(async (tx) => {
       const [finished] = await tx.update(schema.zernioWhatsappOutbox).set({ status: "completado", leasedUntil: null, updatedAt: new Date() })
         .where(propietario(job)).returning({ id: schema.zernioWhatsappOutbox.id });
@@ -256,10 +263,14 @@ export async function barrerEnviosWhatsAppZernio() {
   const db = getDb();
   await prepararAvisosComerciales();
   await prepararAvisosResolucion();
+  await prepararAvisosPreventivos().catch(() => console.error("[zernio] preparación de preventivos pendiente"));
+  await prepararAlertasWhatsAppAdmin().catch(() => console.error("[zernio] preparación de alertas administrativas pendiente"));
   await prepararAvisosPago();
   const now = new Date();
   await db.execute(sql`update zernio_whatsapp_outbox set status='incierto',leased_until=null
-    where (request_key like 'comercial-aviso:%' or request_key like 'comercial-resolucion:%')
+    where (request_key like 'comercial-aviso:%' or request_key like 'comercial-resolucion:%'
+       or request_key like 'comercial-preventivo:%' or request_key like 'admin-alerta-wa:%'
+       or request_key like 'comercial-respuesta-admin:%')
       and status='procesando' and leased_until<=clock_timestamp()`);
   await recuperarSalidasInciertasZernio();
   await caducarDemosConversacionales().catch(() => {});

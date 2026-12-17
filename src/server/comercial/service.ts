@@ -334,7 +334,7 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
       left join zernio_whatsapp_outbox j on e.action='aviso_aprobacion' and j.organization_id=e.organization_id and j.id=e.data->>'jobId'
       left join message m on m.organization_id=j.organization_id and m.id=j.message_id
       where e.organization_id=${actor.organizationId}
-      and e.action not in ('admin_alerta','admin_alerta_cierre','admin_consulta','admin_tarea','admin_tarea_resolver')
+      and left(e.action,6)<>'admin_'
       and (${cotizacionId ?? null}::text is null or e.cotizacion_id=${cotizacionId ?? null}) order by e.created_at desc limit 100` : [];
     const versiones = actor.userId && cotizacionId ? await sql`select version,snapshot,created_at from comercial_version
       where organization_id=${actor.organizationId} and cotizacion_id=${cotizacionId} order by version` : [];

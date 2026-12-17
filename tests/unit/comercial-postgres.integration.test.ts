@@ -16,6 +16,11 @@ import semilla from "@/server/comercial/catalogo-v3.json";
 import cambios from "@/server/comercial/catalogo-conciliacion-v3.json";
 import { prepararAlertasAdministrativas } from "@/server/comercial/pendientes-admin";
 import { crearTareaAdministrativa, leerTareasAdministrativas, resolverTareaAdministrativa } from "@/server/comercial/tareas-admin";
+import { leerNotasPersonales, registrarNotaAdministrativa, registrarRecordatoriosAdministrativos, guardarTareaAdministrativa } from "@/server/comercial/productividad-admin";
+import { turnoEjecutivo, historialEjecutivo } from "@/server/comercial/ejecutivo-admin";
+import { guardarPreferenciasAlertas, prepararAlertasWhatsAppAdmin, estadosAlertasPropias } from "@/server/comercial/notificacion-admin";
+import { prepararRespuestaAdmin, confirmarRespuestaAdmin, borradoresPropios } from "@/server/comercial/comunicacion-admin";
+import { prepararAvisosPreventivos, motivoBloqueoPreventivo } from "@/server/comercial/aviso-preventivo";
 import { consultaAdministrativa } from "@/server/comercial/admin-consulta";
 import { getDb, getSql } from "@/lib/db";
 import { comercialEjecutar, comercialLeer } from "@/server/comercial/service";
@@ -54,6 +59,7 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     if (!String(d!.dir).replaceAll("\\","/").includes("/tmp/comercial-pg-")) throw Error("Clúster inesperado");
     await sql`insert into organization(id,name) values('comercial-test','Sintético'),('otra-org','Ajena')`;
     await sql`insert into "user"(id,name,email) values('owner','Operador','owner@example.invalid')`;
+    await sql`insert into member(id,organization_id,user_id,role) values('owner-sintetico','comercial-test','owner','owner')`;
     for (const [id,org] of [["contacto",owner.organizationId],["ajeno","otra-org"],["segundo",owner.organizationId]]) {
       await sql`insert into contact(id,organization_id,wa_identity,name) values(${id!},${org!},${id!},'Ficticio')`;
       await sql`insert into conversation(id,organization_id,contact_id,is_test) values(${id==="contacto"?"conv":id!},${org!},${id!},false)`;
@@ -162,6 +168,135 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
       vi.unstubAllEnvs();
     }
   });
+  it("ADMIN-01 pendientes ejecutivos conserva tareas personales, agenda recordatorios y protege el turno", async () => {
+    const org=owner.organizationId, perfil={organizationId:org,userId:"owner",role:"owner"};
+    const recordar=new Date(Date.now()+60_000);
+    vi.stubEnv("ADMIN_ALERTAS_ENABLED","true");
+    vi.stubEnv("LUKAS_ADMIN_CONSULTA_ENABLED","true");
+    try {
+      expect(await guardarTareaAdministrativa(perfil,{asunto:"Preparar junta",urgente:false,personal:true,
+        recordar:recordar.toISOString()},randomUUID())).toBe(true);
+      const tareas=()=>leerTareasAdministrativas(org,"owner");
+      const original=(await tareas()).find(t=>t.asunto==="Preparar junta")!;
+      expect(original.destinatario).toBe("personal");
+      const cambio={asunto:"Revisar agenda antes de la junta",urgente:true,personal:true,recordar:recordar.toISOString()};
+      expect(await guardarTareaAdministrativa({...perfil,userId:"ajeno"},cambio,randomUUID(),String(original.id))).toBe(false);
+      expect(await guardarTareaAdministrativa(perfil,cambio,randomUUID(),String(original.id))).toBe(true);
+      expect((await leerTareasAdministrativas(org,"ajeno")).some(t=>t.id===original.id)).toBe(false);
+      expect(await registrarNotaAdministrativa(perfil,"Acuerdo interno privado",randomUUID())).toBe(true);
+      expect(await leerNotasPersonales({...perfil,userId:"ajeno"})).toHaveLength(0);
+      expect(await registrarNotaAdministrativa(perfil,"Nota ajena",randomUUID(),"ajeno")).toBe(false);
+      await registrarRecordatoriosAdministrativos(new Date(recordar.getTime()-5_000));
+      const avisos=()=>sql`select data from comercial_evento where organization_id=${org}
+        and action='admin_recordatorio' and data->>'tarea'=${original.id}`;
+      expect(await avisos()).toHaveLength(0);
+      await Promise.all([registrarRecordatoriosAdministrativos(recordar),registrarRecordatoriosAdministrativos(recordar)]);
+      expect(await avisos()).toEqual([expect.objectContaining({data:expect.objectContaining({usuario:"owner",personal:true})})]);
+      expect(await turnoEjecutivo({...perfil,role:"bot"},{id:randomUUID(),texto:"Estado",personal:false})).toBe(false);
+      expect(await turnoEjecutivo(perfil,{id:randomUUID(),texto:"¿Qué está pendiente?",personal:true})).toBe(true);
+      expect(await historialEjecutivo(perfil)).toMatchObject([{data:{modo:"resumen_vocero",reservadoNanoUsd:0}}]);
+      expect(await historialEjecutivo({...perfil,userId:"ajeno"})).toHaveLength(0);
+      expect(await resolverTareaAdministrativa(perfil,String(original.id))).toBe(true);
+    } finally { vi.unstubAllEnvs(); }
+  });
+  it("ADMIN-01 pendientes alerta externa con destinatario autorizado, reintento y entrega comprobable", async () => {
+    const org=owner.organizationId, perfil={organizationId:org,userId:"owner",role:"owner"}, alerta=randomUUID();
+    vi.stubEnv("ZERNIO_WHATSAPP_ENABLED","true");
+    vi.stubEnv("ADMIN_ALERTAS_WHATSAPP_ENABLED","true");
+    vi.stubEnv("ADMIN_ALERTAS_WHATSAPP_RUTAS",JSON.stringify([{organizacion:org,usuario:"owner",hilo:"segundo"}]));
+    try {
+      await sql`insert into zernio_whatsapp_credentials(id,organization_id,account_ref,token_cipher,token_iv,token_tag,secret_cipher,secret_iv,secret_tag,enabled)
+        values('cred-admin',${org},'cuenta-sintetica','x','x','x','x','x','x',true)`;
+      await sql`update conversation set channel='whatsapp',channel_thread_ref='hilo-admin',last_inbound_at=clock_timestamp() where id='segundo'`;
+      expect(await guardarPreferenciasAlertas(perfil,{activo:true,prioridad:"criticas",inicio:0,fin:24})).toBe(true);
+      const gestion=randomUUID();
+      await sql`insert into comercial_evento(id,organization_id,actor,action,data) values
+        (${gestion},${org},'bot','consulta_interna','{"conversationId":"segundo","contactoId":"segundo","proyecto":"Alerta sintética"}'),
+        (${alerta},${org},'sistema','admin_alerta',
+        jsonb_build_object('hito','critica','tipo','consulta','gestionId',${gestion}::text))`;
+      await Promise.all([prepararAlertasWhatsAppAdmin(),prepararAlertasWhatsAppAdmin()]);
+      const trabajos=()=>sql`select j.id,j.request_key,j.status,j.attempts,m.status entrega,m.scope_kind
+        from zernio_whatsapp_outbox j join message m on j.message_id=m.id where j.request_key like 'admin-alerta-wa:%'`;
+      expect(await trabajos()).toMatchObject([{status:"pendiente",scope_kind:"admin"}]);
+      const job=(await trabajos())[0]!;
+      vi.mocked(enviarTextoWhatsAppZernio).mockRejectedValueOnce(new MetaApiError("Límite", {status:429}));
+      await barrerEnviosWhatsAppZernio();
+      expect(await trabajos()).toMatchObject([{status:"pendiente",attempts:1}]);
+      await sql`update zernio_whatsapp_outbox set not_before=clock_timestamp() where id=${job.id}`;
+      vi.mocked(enviarTextoWhatsAppZernio).mockResolvedValueOnce("wamid-admin-alerta");
+      await barrerEnviosWhatsAppZernio(); await barrerEnviosWhatsAppZernio();
+      await applyStatusUpdate(org,{id:"wamid-admin-alerta",status:"delivered",timestamp:String(Math.floor(Date.now()/1000))});
+      expect(await estadosAlertasPropias(perfil)).toMatchObject([{id:alerta,estado:"completado",entrega:"delivered"}]);
+      expect(await estadosAlertasPropias({...perfil,userId:"otro"})).toHaveLength(0);
+      expect(vi.mocked(enviarTextoWhatsAppZernio).mock.calls.filter(([envio])=>envio.idempotencyKey===job.request_key)).toHaveLength(2);
+    } finally {
+      await sql`delete from zernio_whatsapp_credentials where id='cred-admin'`;
+      await sql`delete from zernio_whatsapp_outbox where request_key like 'admin-alerta-wa:%'`;
+      vi.unstubAllEnvs();
+    }
+  });
+  it.each(["vigente","reinicia"] as const)("ADMIN-01 pendientes aviso preventivo (%s) y comunicación confirmada", async escenario => {
+    const org=owner.organizationId, hilo="prev-"+escenario;
+    const consulta=randomUUID(), decision=randomUUID(), permiso=randomUUID();
+    const ahora=new Date(), entrada=new Date(ahora.getTime()-22*3600_000-1000);
+    vi.stubEnv("ZERNIO_WHATSAPP_ENABLED","true");
+    vi.stubEnv("ZERNIO_NEA_AUTO_ENABLED","true");
+    vi.stubEnv("ADMIN_AVISO_PREVENTIVO_ENABLED","true");
+    vi.stubEnv("LUKAS_ADMIN_CONSULTA_ENABLED","true");
+    vi.stubEnv("LUKAS_ADMIN_COMUNICACION_ENABLED","true");
+    try {
+      await sql`insert into zernio_whatsapp_credentials(id,organization_id,account_ref,token_cipher,token_iv,token_tag,secret_cipher,secret_iv,secret_tag,enabled)
+        values('cred-prev',${org},'cuenta-sintetica','x','x','x','x','x','x',true)`;
+      await sql`insert into contact(id,organization_id,wa_identity,name) values(${hilo},${org},${hilo},'Contacto preventivo')`;
+      await sql`insert into conversation(id,organization_id,contact_id,channel,channel_thread_ref,last_inbound_at,ai_enabled)
+        values(${hilo},${org},${hilo},'whatsapp',${"hilo-"+hilo},${entrada.toISOString()},true)`;
+      await sql`insert into message(id,organization_id,conversation_id,direction,text,created_at)
+        values(${permiso},${org},${hilo},'in','Sí, mantenme al tanto de la revisión',${entrada.toISOString()})`;
+      const agregar=(id:string,accion:string,data:object)=>sql`insert into comercial_evento(id,organization_id,actor,action,data)
+        values(${id},${org},'bot',${accion},${JSON.stringify({conversationId:hilo,contactoId:hilo,proyecto:"Evaluación preventivo",...data})}::jsonb)`;
+      await agregar(consulta,"consulta_interna",{tipo:"alcance"});
+      await agregar(randomUUID(),"consulta_resolver",{consultaId:consulta,estado:"en_revision"});
+      await agregar(decision,"decision_ofrecer",{operacion:"seguimiento_gestion"});
+      const jobs=()=>sql`select * from zernio_whatsapp_outbox where request_key like 'comercial-preventivo:%'`;
+      await prepararAvisosPreventivos(ahora);
+      expect(await jobs()).toHaveLength(0);
+      await agregar(randomUUID(),"decision_responder",{decisionId:decision,mensajeOrigenId:permiso,resultadoNegocio:"gestion_seguimiento_autorizado"});
+      await prepararAvisosPreventivos(new Date(ahora.getTime()-3600_000));
+      expect(await jobs()).toHaveLength(0);
+      await Promise.all([prepararAvisosPreventivos(ahora),prepararAvisosPreventivos(ahora)]);
+      expect(await jobs()).toHaveLength(1);
+      const j=(await jobs())[0]!;
+      const job={organizationId:org,conversationId:hilo,requestKey:String(j.request_key),accountRef:"cuenta-sintetica",threadRef:"hilo-"+hilo};
+      expect(await motivoBloqueoPreventivo(job,ahora)).toBeNull();
+      expect(await motivoBloqueoPreventivo(job,new Date(ahora.getTime()+2*3600_000))).toBe("preventivo_no_vigente");
+      if (escenario==="reinicia") await sql`update conversation set last_inbound_at=clock_timestamp() where id=${hilo}`;
+      if (escenario==="vigente") vi.mocked(enviarTextoWhatsAppZernio).mockResolvedValueOnce("wamid-prev-"+escenario);
+      await barrerEnviosWhatsAppZernio();
+      expect(await jobs()).toMatchObject([{status:escenario==="reinicia"?"cancelado":"completado"}]);
+      expect(vi.mocked(enviarTextoWhatsAppZernio).mock.calls.some(([v])=>v.idempotencyKey===job.requestKey)).toBe(escenario==="vigente");
+      if (escenario==="reinicia") {
+        const perfil={organizationId:org,userId:"owner",role:"owner"};
+        const id=randomUUID(), texto="Tenemos una actualización de tu revisión.";
+        expect(await prepararRespuestaAdmin(perfil,{id,consulta,texto})).toBe(true);
+        expect(await borradoresPropios({...perfil,userId:"otro"})).toHaveLength(0);
+        expect(await borradoresPropios(perfil)).toMatchObject([{texto,envio:null}]);
+        const confirmada=await Promise.all([confirmarRespuestaAdmin(perfil,"admin-borrador:"+id),
+          confirmarRespuestaAdmin(perfil,"admin-borrador:"+id)]);
+        expect(confirmada.filter(Boolean)).toHaveLength(1);
+        vi.mocked(enviarTextoWhatsAppZernio).mockResolvedValueOnce("wamid-admin-respuesta");
+        await barrerEnviosWhatsAppZernio();
+        await applyStatusUpdate(org,{id:"wamid-admin-respuesta",status:"delivered",timestamp:String(Math.floor(Date.now()/1000))});
+        expect(await borradoresPropios(perfil)).toMatchObject([{texto,envio:"completado",entrega:"delivered"}]);
+      }
+    } finally {
+      await sql`delete from comercial_evento where id=${consulta} or data->>'consultaId'=${consulta} or id=${decision}`;
+      await sql`delete from message where id=${permiso}`;
+      await sql`delete from zernio_whatsapp_outbox where request_key like 'comercial-preventivo:%'`;
+      await sql`delete from zernio_whatsapp_credentials where id='cred-prev'`;
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each(["entrega","incierto"] as const)("LUK-AS02 decisión contextual conserva un solo seguimiento por franja (%s)",async resultado=>{
     const org=owner.organizationId,hilo="seguimiento-lab-"+resultado,actor={...bot,conversationId:hilo};
     const wamidPrimero="wamid-seguimiento-primero-"+resultado;

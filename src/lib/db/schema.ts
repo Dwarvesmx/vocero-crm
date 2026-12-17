@@ -563,7 +563,8 @@ export const message = pgTable(
     foreignKey({ name: "message_demo_session_fk", columns: [t.organizationId,t.conversationId,t.demoSessionId],
       foreignColumns: [demoSession.organizationId,demoSession.conversationId,demoSession.id] }).onDelete("restrict"),
     check("message_demo_scope_ck", sql`(${t.scopeKind} = 'demo' and ${t.demoSessionId} is not null and ${t.routeGeneration} > 0)
-      or (${t.scopeKind} in ('commercial','blocked') and ${t.demoSessionId} is null)`),
+      or (${t.scopeKind} in ('commercial','blocked') and ${t.demoSessionId} is null)
+      or (${t.scopeKind} = 'admin' and ${t.direction} = 'out' and ${t.demoSessionId} is null)`),
     index("message_org_conv_idx").on(
       t.organizationId,
       t.conversationId,

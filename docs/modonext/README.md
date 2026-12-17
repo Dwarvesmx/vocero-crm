@@ -140,3 +140,7 @@ Vocero incorpora el preset Asesor comercial como opción administrativa y mantie
 ### ADMIN-01 · Consultas de administración y centro de pendientes
 
 Vocero detecta y registra hitos deterministas de consultas y cotizaciones. El acceso de Lukas Administrador empieza en Vocero con sesión, rol, ámbito de organización y auditoría. La consulta es de solo lectura; las tareas humanas se gestionan en el mismo centro. [Expediente de la fase](ADMIN_01.md).
+
+### ADMIN-01 · Espacio ejecutivo, avisos y continuidad
+
+Vocero incorpora la consulta conversacional, productividad con ámbito personal y de organización, alertas internas y despacho WhatsApp administrativo. Nea ofrece interpretación mediante un canal firmado y una cuota aparte. [Perfil, permisos, configuración y reversión](ADMIN_01.md#primera-versión-ejecutiva-coordinada).

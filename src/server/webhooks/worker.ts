@@ -7,6 +7,7 @@ import {
   type FilaEvento,
 } from "./eventos";
 import { procesarFuente } from "./procesar";
+import { registrarRecordatoriosAdministrativos } from "@/server/comercial/productividad-admin";
 import { prepararAlertasAdministrativas } from "@/server/comercial/pendientes-admin";
 import { purgarAdjuntosZernio } from "@/server/zernio/whatsapp-retencion";
 
@@ -107,6 +108,7 @@ export async function barrido(ahora: Date = new Date()): Promise<number> {
       e.ultimasAlertas = ahora.getTime();
       try {
         await prepararAlertasAdministrativas(ahora);
+        await registrarRecordatoriosAdministrativos(ahora);
       } catch (err) {
         console.error("[pendientes] falló el barrido; se reintentará:", mensaje(err));
       }

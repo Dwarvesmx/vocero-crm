@@ -60,3 +60,61 @@ En reversión, deshabilitar las dos banderas para detener el barrido y la consul
 ## Límites de alcance
 
 Centro interno y consulta inicial sin modelo. La recuperación tras reinicio procesa gestiones abiertas a partir del estado persistido, sin reconstruir todos los hitos de ventanas antiguas que ya quedaron reemplazadas antes de observarlas. La pantalla presenta listas operativas acotadas y el historial reciente; reportes históricos, notificaciones externas al equipo y reglas por integrante quedan para evolución. El primer clasificador de oportunidad desatendida es un entrante comercial sin respuesta acreditada; no diagnostica pérdida de negocio. No se ejecutaron pruebas pagadas ni se aceptó el piloto por WhatsApp real en esta fase.
+
+## Primera versión ejecutiva coordinada
+
+**Vocero** conserva la autorización, los datos y las operaciones. El espacio **Comercial → Pendientes administrativos → Lukas Administrador** añade resumen, búsqueda por proyecto, conversación, tareas editables, responsables, recordatorios y notas personales o vinculadas. Los extractos de conversaciones se recuperan solo si se selecciona el cliente. Las notas, recordatorios y turnos personales se filtran por usuario y organización. El historiador comercial excluye los eventos internos con ámbito administrativo. El resumen muestra el tamaño de la vista, no representa un conteo exhaustivo.
+
+**Nea** recibe por HMAC administrativo aparte una solicitud y un contexto limitado. Su perfil ejecutivo está en `app/admin_ejecutivo.py`. Usa la cuenta y el modelo que autorice el propietario. El contrato devuelve texto y uso, sin facultad de escribir en Vocero. El servidor requiere una clave ajena al Asesor y rechaza repeticiones y cuerpos vencidos. Se admite OpenAI u OpenRouter con el adaptador existente de Chat Completions. No hay elección comercial aprobada para ADMIN-01: se puede comparar precisión de resumen, abstención, latencia y costo en un piloto separado. Los turnos guardan latencia, bytes de contexto, tokens comunicados y reserva. Las reservas se contabilizan aunque el resultado externo sea incierto. Si falla Nea o el presupuesto es insuficiente, la pantalla y los procesos programados siguen en Vocero y la conversación entrega el resumen determinista con el estado de la interpretación.
+
+| Nivel | Autoridad efectiva |
+|---|---|
+| 1 · Consulta | Sesión Better Auth, `owner/admin`, ámbito de organización. Notas e historial personales limitados al usuario. |
+| 2 · Operación reversible | Formularios de Vocero. Alta, edición, asignación a un miembro administrador, recordatorio, resolución y nota. El servidor verifica pertenencia y audita. |
+| 3 · Comunicación | El operador autenticado prepara y confirma un borrador inmutable durante 15 minutos. Vocero valida el destinatario, la evidencia vigente de acompañamiento, el canal, el ámbito y la ventana antes de encolar y de invocar el transporte. Cerrar el navegador no detiene el outbox. |
+| 4 · Operación sensible | El perfil ejecutivo carece de herramientas de contratación, cobro, permisos, credenciales, borrado o infraestructura. Los mecanismos y confirmaciones de cada módulo siguen vigentes. |
+
+### Notificaciones y prevención de vencimiento
+
+Las alertas administrativas reutilizan el outbox de Zernio. El mensaje administrativo es genérico, sin importe, cliente ni datos de cuenta. El propietario acredita fuera de banda que el hilo de Vocero está controlado por el miembro administrativo y vincula esa ruta explícitamente en Coolify. El miembro activa su preferencia desde su sesión y puede revocarla. Esta ruta permite recibir avisos, jamás concede identidad ni acceso administrativo desde WhatsApp. La prioridad y el horario se configuran por usuario, en la zona de negocio. La prioridad crítica precede en el barrido a la urgente. El panel separa encolado, aceptación, entrega, lectura e incertidumbre según evidencia transportada. El procesador conserva un error ambiguo como incierto y no reenvía automáticamente.
+
+La actualización preventiva de cliente requiere revisión administrativa explícita, permiso de acompañamiento vigente y ventana abierta. Se genera solo una por contacto y episodio. Una respuesta o un aviso reciente bloquean el recordatorio redundante. Una revisión resuelta, nueva entrada, revocación o pausa invalida la salida antes del despacho. El texto refleja el estado sin prometer una fecha ni extender la ventana. Los avisos de resolución y aprobación siguen su flujo existente. Las alertas internas y recordatorios de tarea no dependen del reloj WhatsApp.
+
+### Configuración adicional de la candidata
+
+| Aplicación | Configuración | Uso |
+|---|---|---|
+| Vocero | `ADMIN_ALERTAS_ENABLED`, `LUKAS_ADMIN_CONSULTA_ENABLED` | Banderas base. Activar para el piloto. |
+| Vocero | `ADMIN_ALERTA_HORAS_INTERMEDIA=12`, `ADMIN_ALERTA_HORA_URGENCIA=20`, `ADMIN_ALERTA_HORA_CRITICA=22` | Valores predeterminados. El vencimiento deriva de 24 h. |
+| Vocero | `ADMIN_AVISO_PREVENTIVO_ENABLED=true`, `ADMIN_AVISO_PREVENTIVO_HORA=22` | Opcional. El criterio de elegibilidad y los demás controles siguen activos. |
+| Vocero | `ADMIN_ALERTAS_WHATSAPP_ENABLED=true`, `ADMIN_ALERTAS_WHATSAPP_RUTAS` | Opcional. Arreglo JSON con `organizacion`, `usuario`, `hilo`, y opcionalmente `plantilla: { nombre, idioma }`. Una ruta por miembro y conversación. Usar solo hilos Zernio verificados y destinatarios que pidieron estos avisos. La plantilla de utilidad debe estar aprobada, sin parámetros y con texto genérico. |
+| Vocero | `LUKAS_ADMIN_COMUNICACION_ENABLED=true` | Opcional. Borrador y confirmación de comunicaciones puntuales dentro de la ventana y con permiso aplicable. |
+| Ambos | `LUKAS_ADMIN_AI_SECRET` | Secreto independiente compartido de 32 caracteres o más. No reutilizar el del despacho comercial. |
+| Vocero | `LUKAS_ADMIN_AI_PRESUPUESTO_DIARIO_USD`, `LUKAS_ADMIN_AI_USD_MILLON_ENTRADA`, `LUKAS_ADMIN_AI_USD_MILLON_SALIDA`, `LUKAS_ADMIN_AI_TURNOS_DIARIOS` | Opcionales. Sin todos los valores positivos la interpretación sigue apagada. Verificar las tarifas y reservar por bytes y salida máxima. Día UTC para la cuota. |
+| Nea | `LUKAS_ADMIN_PROVEEDOR`, `LUKAS_ADMIN_MODELO`, `LUKAS_ADMIN_AI_KEY` | Usar proveedor `openai` u `openrouter`, identificador confirmado y clave exclusiva con límite efectivo del proveedor. No usar la credencial ni el presupuesto del Asesor. |
+
+No se declaran obsoletas variables del Asesor. No hubo consumo de modelo real ni envíos externos. Solo se acredita el canal Zernio de laboratorio. Correo electrónico y Web Push requieren una integración autorizada y siguen pendientes. La vinculación interactiva y revocable de WhatsApp administrativo permanece en la rama histórica. Los recordatorios se ven en el panel. La notificación de recordatorios por WhatsApp requiere la preferencia para todas las prioridades y una ruta verificada.
+
+### Compatibilidad, piloto y reversión
+
+La migración `0051_avisos_administrativos.sql` amplía el control para permitir mensajes salientes con ámbito administrativo. Así no comparten el alcance del historial comercial. Conserva todas las filas, estados y guardas previas. Realizar copia según el procedimiento habitual, desplegar Vocero antes de Nea y comprobar health y journal. La activación se hace al confirmar destinatario, costo y configuración en el piloto. Usar una conversación de prueba para petición de revisión, aviso con permiso, tarea y recordatorio, alerta administrativa, confirmación autorizada y entrega. En el mismo piloto, comparar naturalidad del Asesor, evidencia del aviso, entrada posterior y cancelación. Mantener los plazos de producción.
+
+Para revertir tras activar envíos, apagar las banderas de WhatsApp administrativo, preventivos y comunicación y aplicar esa configuración con la misma imagen candidata de Vocero. Mantener temporalmente operativo el worker de Zernio para que los trabajos pendientes se cancelen. Antes de volver a una imagen anterior, comprobar que los prefijos `admin-alerta-wa:`, `comercial-preventivo:` y `comercial-respuesta-admin:` no conservan trabajos pendientes o en procesamiento. Conciliar los resultados inciertos. Después volver a Nea anterior y luego a Vocero anterior. Conservar 0051 y los registros, incluidos trabajos ya aceptados. El perfil guardado del Asesor se restaura desde el respaldo hecho antes de aplicarlo. Mantener Coolify Read y el redeploy manual.
+
+### Cobertura y dependencias
+
+| Área | Entrega | Aceptación pendiente |
+|---|---|---|
+| Calidad comercial y ACK | Chasis y perfil final. Canales y comprobaciones comerciales anteriores. | Conversación semántica real de la refaccionaria y recepción WhatsApp. |
+| Alertas | Panel, WhatsApp Zernio, programación 12/20/22/24, revocación y recibos. | Destinatario real verificado, ventana o plantilla autorizada. Correo, Web Push, acuse de lectura interno y escalamiento entre responsables por turno. |
+| Prevención | Revisión acreditada, alcance vigente, control de episodios y verificación antes de transporte. | Prueba real y políticas específicas de la cuenta. No programa plantillas preventivas. |
+| Ejecutivo y productividad | Resumen, proyectos, notas, tareas, responsables, recordatorios, chat e historial. | Calibrar el modelo y revisar retención. Análisis financiero, supervisión automática avanzada y documentos de administración quedan en el mapa futuro. |
+| Comunicación | Borrador, confirmación y trazabilidad por WhatsApp para la consulta. | Plan de vinculación del asistente interactivo y evaluación semántica real. |
+
+### Evidencia de DEV y criterios de activación
+
+- `node scripts/test-comercial-isolated.mjs --admin-pendientes --admin-ui`: 9 casos PostgreSQL, migración 0050→0051, reejecución y migrador anterior con fila previa conservada. Chrome con Better Auth real comprueba rechazo sin sesión, conversación de respaldo, alta y resolución de una tarea. El recorrido comercial de pantalla verifica catálogo, aprobación, contratación y cobro sintéticos.
+- `node scripts/test-comercial-isolated.mjs --clip-general`: circuito Vocero–Nea, proveedor y ACK Zernio simulados, protección de aceptación, Clip, SPEI y adjuntos. Desde este worktree se señalan `NEA_COMERCIAL_PATH=../nea-moto01-operativo` y el Python del entorno de pruebas de Nea.
+- `node scripts/test-comercial-isolated.mjs --luk-as02-documentos`: recepción de adjuntos y recuperación autorizada del original.
+- `pytest -q tests/test_admin_ejecutivo.py tests/test_profile.py tests/test_turn.py tests/test_comercial_runtime.py`: 75 aprobadas. El caso ejecutivo demuestra autenticación con secreto separado, expiración y repetición rechazada sin usar el modelo comercial. TypeScript también pasó.
+- Gasto adicional USD 0. El circuito mide latencia y uso de pruebas; no se extrapolan costo, calidad semántica, CPU ni memoria de producción a partir de servicios simulados. Pendiente verificar la recepción real y el modelo administrativo que apruebe el propietario.

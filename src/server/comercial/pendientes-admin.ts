@@ -1,5 +1,6 @@
 import type { Sql, TransactionSql } from "postgres";
 import { getSql } from "@/lib/db";
+import { proyectoCotizacion } from "./seguimiento";
 
 type Db = Sql | TransactionSql;
 const HORA = 3_600_000;
@@ -19,10 +20,10 @@ export function configuracionAlertas(env: NodeJS.ProcessEnv = process.env) {
 }
 
 /** Fuente común del tablero y del barrido. No usa texto del cliente para inferir estados. */
-function gestiones(sql: Db, org: string | null) {
+export function gestiones(sql: Db, org: string | null) {
   return sql`
     select e.organization_id, 'consulta'::text tipo, e.id, c.id hilo, c.contact_id,
-      e.created_at origen, c.channel, c.last_inbound_at entrada,
+      e.created_at origen, c.channel, c.last_inbound_at entrada,e.data->>'proyecto' proyecto,
       case when a.fecha>r.created_at then 'en_revision' else coalesce(r.estado,'pendiente') end estado
     from comercial_evento e
     join conversation c on c.organization_id=e.organization_id and c.id=e.data->>'conversationId'
@@ -40,7 +41,7 @@ function gestiones(sql: Db, org: string | null) {
     ) a on true
     where e.action='consulta_interna' and (${org}::text is null or e.organization_id=${org})
     union all
-    select q.organization_id,'cotizacion',q.id,c.id,c.contact_id,q.created_at,c.channel,c.last_inbound_at,q.estado
+    select q.organization_id,'cotizacion',q.id,c.id,c.contact_id,q.created_at,c.channel,c.last_inbound_at,${proyectoCotizacion(sql,sql`q.organization_id`,sql`q.id`)},q.estado
     from comercial_cotizacion q
     join conversation c on c.organization_id=q.organization_id and c.id=q.conversation_id
       and c.contact_id=q.contact_id and not c.is_test
@@ -204,7 +205,7 @@ export async function leerPendientesAdministrativos(org: string, ahora = new Dat
   ]);
   return { gestiones: gestionesVivas.map(g => ({
     id: String(g.id), tipo: String(g.tipo), hilo: String(g.hilo), cliente: String(g.cliente ?? ""),
-    estado: String(g.estado), origen: new Date(g.origen).toISOString(),
+    estado: String(g.estado), proyecto:g.proyecto ? String(g.proyecto) : null, origen: new Date(g.origen).toISOString(),
     ...prioridadGestion(new Date(g.origen), g.channel === "whatsapp" && g.entrada ? new Date(g.entrada) : null, ahora),
   })), operacion, alertas, consultaSinEscrituras: true };
 }

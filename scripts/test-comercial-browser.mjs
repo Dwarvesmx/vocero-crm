@@ -17,7 +17,25 @@ try{
  const org=member.organization_id;
  await sql`insert into contact(id,organization_id,wa_identity,name) values('ui-contact',${org},'525500000000','Cliente sintético')`;
  await sql`insert into conversation(id,organization_id,contact_id) values('ui-conv',${org},'ui-contact')`;
- if (process.env.LUK_AS02_UI === "1") {
+ if (process.env.ADMIN_EXEC_UI === "1") {
+   const sinSesion=await browser.newContext();
+   const denegado=await sinSesion.request.get(origin+"/api/admin/consulta");
+   assert.equal(denegado.status(),401);
+   await sinSesion.close();
+   await page.setViewportSize({width:390,height:844});
+   await page.goto(origin+"/comercial/administrador");
+   await page.getByRole("heading",{name:"Lukas Administrador",exact:true}).waitFor();
+   await page.getByRole("textbox",{name:"Mensaje para Lukas Administrador"}).fill("¿Qué está pendiente hoy?");
+   await page.getByRole("button",{name:"Consultar",exact:true}).click();
+   await page.getByText(/Resumen de Vocero/).waitFor();
+   await page.getByRole("textbox",{name:"Nueva tarea",exact:true}).fill("Revisar agenda sintética");
+   await page.getByRole("button",{name:"Crear tarea",exact:true}).click();
+   await page.getByText("Revisar agenda sintética",{exact:true}).click();
+   await page.getByRole("button",{name:"Resolver tarea",exact:true}).click();
+   await page.getByText("Revisar agenda sintética",{exact:true}).waitFor({state:"detached"});
+   assert.deepEqual(errors,[]);
+   console.log("ADMIN-01: sesión real Better Auth, resumen y conversación sin modelo, alta y resolución por controles de Vocero.");
+ } else if (process.env.LUK_AS02_UI === "1") {
    await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind)
      values('ui-consulta-origen',${org},'ui-conv','in','¿Pueden evaluar esta campaña?','commercial')`;
    const datos={conversationId:"ui-conv",contactoId:"ui-contact",mensajeOrigenId:"ui-consulta-origen",

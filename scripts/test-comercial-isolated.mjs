@@ -34,7 +34,7 @@ try{
   const journal=JSON.parse(readFileSync("drizzle/meta/_journal.json","utf8"));
   const base=join(dir,"base");mkdirSync(join(base,"meta"),{recursive:true});
   const clip=process.argv.includes("--clip")||process.argv.includes("--clip-auto");
-  const entries=journal.entries.filter(e=>e.idx<(metodos?47:clip?45:44));
+  const entries=journal.entries.filter(e=>e.idx<(process.argv.includes("--admin-pendientes")?51:metodos?47:clip?45:44));
   writeFileSync(join(base,"meta/_journal.json"),JSON.stringify({...journal,entries}));
   for(const e of entries)writeFileSync(join(base,e.tag+".sql"),readFileSync(join("drizzle",e.tag+".sql")));
   await migrate(drizzle(sql),{migrationsFolder:base});
@@ -111,17 +111,18 @@ try{
    ZERNIO_NEA_DISPATCH_ENABLED:"true",ZERNIO_NEA_RESPONSE_ID_ENABLED:"true",ZERNIO_NEA_AUTO_ENABLED:"true",
    CIRCUITO_PYTHON:resolve(process.env.CIRCUITO_PYTHON??"../tmp/nea-test-venv/Scripts/python.exe"),
    CIRCUITO_REPORT:resolve(process.env.CIRCUITO_REPORT??(general?"../tmp/evidencia-clip-07.json":metodos?"../tmp/evidencia-clip-06-paralelo.json":process.argv.includes("--clip-auto")?"../tmp/evidencia-clip-04.json":clip?"../tmp/evidencia-clip-01.json":"../tmp/evidencia-lukas-circuito.json"))});
- } else if(!process.argv.includes("--ui-only") && !process.argv.includes("--luk-as02-ui")){
+ } else if(!process.argv.includes("--ui-only") && !process.argv.includes("--luk-as02-ui") && !process.argv.includes("--admin-ui")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","tests/unit/nav.test.ts"],local);
   ejecutar(process.execPath,["node_modules/typescript/bin/tsc","--noEmit"],local);
   ejecutar(process.execPath,["node_modules/eslint/bin/eslint.js","src/server/comercial","src/components/comercial","src/app/api/comercial","src/app/api/bot/comercial","src/app/(app)/comercial","tests/unit/comercial-postgres.integration.test.ts"],local);
  }
  if(process.argv.includes("--build"))ejecutar(process.execPath,["node_modules/next/dist/bin/next","build"],local);
- if(process.argv.includes("--browser") || process.argv.includes("--luk-as02-ui")){
+ if(process.argv.includes("--browser") || process.argv.includes("--luk-as02-ui") || process.argv.includes("--admin-ui")){
   // Base nueva de UI, auth real. No comparte prospectos con los tests del dominio.
   const create=postgres(dsn,{max:1,onnotice(){}});
   await create`create database comercial_ui`;await create.end();
   const ui={...local,DATABASE_URL:dsn.replace("/postgres","/comercial_ui"),COMERCIAL_BOT_ORG_ID:"disabled-for-ui",
+     ADMIN_EXEC_UI:process.argv.includes("--admin-ui")?"1":"0",LUKAS_ADMIN_CONSULTA_ENABLED:process.argv.includes("--admin-ui")?"true":"false",
      LUK_AS02_UI:process.argv.includes("--luk-as02-ui")?"1":"0",CLIP_TEST:process.argv.includes("--clip")?"1":"0",MOTO_ONLY:process.argv.includes("--moto-ui")?"1":"0"};
   const dbui=postgres(ui.DATABASE_URL,{max:1,onnotice(){},connection:{TimeZone:"UTC"}});
   try{await migrate(drizzle(dbui),{migrationsFolder:resolve("drizzle")});}finally{await dbui.end();}

@@ -43,7 +43,7 @@ export default async function Pendientes({ searchParams }: { searchParams: Promi
       Recordatorio a las {config.intermedia} h de registro. Urgencia y alerta crítica a las {config.urgente} y {config.critica} h del último entrante de WhatsApp.
     </p>
     {admin && <section className="space-y-3 rounded-md border p-4">
-      <h2 className="text-lg font-semibold">Lukas Administrador</h2>
+      <h2 className="text-lg font-semibold"><Link className="underline" href="/comercial/administrador">Lukas Administrador</Link></h2>
       <p className="text-sm">Consulta autorizada de solo lectura en Vocero.</p>
       <form className="flex flex-wrap gap-2">
         <input name="buscar" placeholder="Nombre del cliente" aria-label="Nombre del cliente" defaultValue={buscar} className="rounded-md border bg-background px-3 py-2" />
@@ -60,7 +60,8 @@ export default async function Pendientes({ searchParams }: { searchParams: Promi
       <h2 className="text-lg font-semibold">Consultas y cotizaciones</h2>
       {!base.gestiones.length && <p>Sin gestiones abiertas en esta vista.</p>}
       <ul className="space-y-2">{base.gestiones.map(g => <li key={g.tipo+g.id} className="rounded-md border p-3">
-        <strong>{tipos[g.tipo]} · {g.cliente || "Cliente"}</strong>
+        <strong>{tipos[g.tipo]} · {g.cliente || "Cliente"}{g.proyecto ? ` · ${g.proyecto}` : ""}</strong>
+        <Link href={`/inbox?conversation=${encodeURIComponent(g.hilo)}`} className="ml-3 text-sm underline">Abrir conversación</Link>
         <p className="text-sm">{g.estado.replaceAll("_"," ")} · {g.antiguedadHoras} h de antigüedad · {g.prioridad}
           {g.restanteMinutos !== null && ` · ${g.restanteMinutos} min de ventana`}</p>
         {g.restanteMinutos !== null && g.restanteMinutos > 0 && (g.prioridad === "urgente" || g.prioridad === "critica") &&

@@ -16,6 +16,7 @@ import { conciliarSpei } from "./spei";
 import { confirmaPreparacion } from "./intencion-cotizacion";
 import { folioVisible, hayColisionDeFolio } from "./folio";
 import { guardarMemoria, leerEcp } from "./ecp";
+import { registrarAltaAdministrativa } from "./pendientes-admin";
 import { estadoConsulta, leerConsultas } from "./consultas";
 import { requiereVersionAlRetomar, verificarContinuidad } from "./continuidad";
 import { procedenciaPermisoAprobacion, revocacionPosterior } from "./revocacion";
@@ -333,6 +334,7 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
       left join zernio_whatsapp_outbox j on e.action='aviso_aprobacion' and j.organization_id=e.organization_id and j.id=e.data->>'jobId'
       left join message m on m.organization_id=j.organization_id and m.id=j.message_id
       where e.organization_id=${actor.organizationId}
+      and e.action not in ('admin_alerta','admin_alerta_cierre','admin_consulta','admin_tarea','admin_tarea_resolver')
       and (${cotizacionId ?? null}::text is null or e.cotizacion_id=${cotizacionId ?? null}) order by e.created_at desc limit 100` : [];
     const versiones = actor.userId && cotizacionId ? await sql`select version,snapshot,created_at from comercial_version
       where organization_id=${actor.organizationId} and cotizacion_id=${cotizacionId} order by version` : [];
@@ -1306,6 +1308,11 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
       cmd.action==='preparar'?{...cmd,versionCreada:result.version}:cmd.action==='consulta_interna'?{...cmd,contactoId:result.contactoId,estado:result.estado}:cmd.action==='consulta_resolver' && ["resuelta","requiere_informacion"].includes(String(result.estado))?{...cmd,estado:result.estado,estadoAviso:"pendiente"}:cmd.action==='memoria'?result.memoriaEvento:diagnosticoAviso?{...cmd,diagnosticoInc01:diagnosticoAviso}:cmd;
     await sql`insert into comercial_evento(id,organization_id,cotizacion_id,actor,action,data)
       values(${eventoId},${actor.organizationId},${quoteId},${who},${diagnosticoAviso?'diagnostico_consentimiento_inc01':cmd.action},${JSON.stringify(datosEvento)}::text::jsonb)`;
+    if (cmd.action === "consulta_interna") {
+      await registrarAltaAdministrativa(sql, actor.organizationId, "consulta", eventoId, cmd.conversationId);
+    } else if (cmd.action === "preparar" && quoteId && result.estado === "pendiente") {
+      await registrarAltaAdministrativa(sql, actor.organizationId, "cotizacion", quoteId, cmd.conversationId);
+    }
     if(cmd.action==='consulta_interna' || cmd.action==='decision_ofrecer') delete result.contactoId;
     if(cmd.action==='memoria') delete result.memoriaEvento;
     await sql`insert into comercial_reintento(organization_id,actor,key,hash,result) values(${actor.organizationId},${who},${cmd.requestKey},${hash},${JSON.stringify(result)}::text::jsonb)`;

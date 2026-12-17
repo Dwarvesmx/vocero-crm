@@ -79,8 +79,15 @@ export function formatearAvisoAprobacion(id: string, version: number, snapshot: 
 export async function prepararAvisosComerciales() {
   if (process.env.COMERCIAL_V1_ENABLED !== "true" || process.env.ZERNIO_WHATSAPP_ENABLED !== "true") return;
   await getSql().begin(async sql => {
-    const eventos = await sql`select * from comercial_evento where action='aviso_aprobacion'
-      and data->>'estado'='pendiente' order by created_at limit 20 for update skip locked`;
+    const eventos = await sql`select e.* from comercial_evento e where e.action='aviso_aprobacion'
+      and (e.data->>'estado'='pendiente' or (
+        e.data->>'estado'='bloqueado' and e.data->>'motivo'='ventana_cerrada_sin_plantilla'
+        and e.data->>'jobId' is null
+        and exists(select 1 from conversation c where c.organization_id=e.organization_id
+          and c.id=e.data->>'conversationId'
+          and c.last_inbound_at>clock_timestamp()-interval '24 hours'
+          and c.last_inbound_at<=clock_timestamp())))
+      order by e.created_at limit 20 for update of e skip locked`;
     for (const e of eventos) {
       const [c] = await sql`select c.*,q.version,q.aprobada_version,q.estado as quote_estado,v.snapshot,z.account_ref,z.enabled,
         ${proyectoCotizacion(sql,sql`q.organization_id`,sql`q.id`)} as proyecto,

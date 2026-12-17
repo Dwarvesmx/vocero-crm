@@ -136,3 +136,7 @@ Vocero conserva el original en el almacenamiento de medios existente y separa el
 ### LUK-AS02 · Autonomía de asesoría y autoridad de fuentes
 
 Vocero incorpora el preset Asesor comercial como opción administrativa y mantiene el rol Calificador para perfiles existentes. La biblioteca administrativa incorpora Markdown y CSV UTF-8 y procesa PDF por lotes de páginas dentro del presupuesto de extracción. Los documentos deshabilitados se excluyen de la recuperación. La publicación de imágenes no aplica el preset ni cambia el contenido guardado.
+
+### ADMIN-01 · Consultas de administración y centro de pendientes
+
+Vocero detecta y registra hitos deterministas de consultas y cotizaciones. El acceso de Lukas Administrador empieza en Vocero con sesión, rol, ámbito de organización y auditoría. La consulta es de solo lectura; las tareas humanas se gestionan en el mismo centro. [Expediente de la fase](ADMIN_01.md).

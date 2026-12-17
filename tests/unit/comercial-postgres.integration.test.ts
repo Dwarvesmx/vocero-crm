@@ -14,6 +14,9 @@ import { resolve } from "node:path";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import semilla from "@/server/comercial/catalogo-v3.json";
 import cambios from "@/server/comercial/catalogo-conciliacion-v3.json";
+import { prepararAlertasAdministrativas } from "@/server/comercial/pendientes-admin";
+import { crearTareaAdministrativa, leerTareasAdministrativas, resolverTareaAdministrativa } from "@/server/comercial/tareas-admin";
+import { consultaAdministrativa } from "@/server/comercial/admin-consulta";
 import { getDb, getSql } from "@/lib/db";
 import { comercialEjecutar, comercialLeer } from "@/server/comercial/service";
 import { comandoSchema, type Actor, type Comando, type Producto, type Snapshot } from "@/server/comercial/contracts";
@@ -60,6 +63,105 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     await call(owner,{action:"catalogo",producto:{...producto,id:"extra",tipo:"extra",unico:29000,compatibles:["estandar"]}});
   });
   afterAll(async()=>{await sql?.end();});
+  it("ADMIN-01 pendientes calcula antigüedad, renovación y vencimiento sin duplicar ni comunicar", async () => {
+    const org = owner.organizationId, hora = 3_600_000, origen = Date.now() - 26*hora;
+    const momento = (h: number) => new Date(origen+h*hora);
+    const id = randomUUID(), mid = randomUUID();
+    vi.stubEnv("ADMIN_ALERTAS_ENABLED","true");
+    vi.stubEnv("LUKAS_ADMIN_CONSULTA_ENABLED","true");
+    try {
+      await sql`update conversation set last_inbound_at=${momento(0).toISOString()} where organization_id=${org} and id='conv'`;
+      await sql`insert into message(id,organization_id,conversation_id,direction,text,created_at)
+        values(${mid},${org},'conv','in','Pido una evaluación',${momento(0).toISOString()})`;
+      await sql`insert into comercial_evento(id,organization_id,actor,action,data,created_at)
+        values(${id},${org},'bot:conv','consulta_interna',
+          '{"conversationId":"conv","contactoId":"contacto","proyecto":"Validación sintética","tipo":"evaluacion"}',
+          ${momento(0).toISOString()})`;
+      const hist = async () => await sql`select action,data from comercial_evento where organization_id=${org}
+        and data->>'gestionId'=${id} and action in ('admin_alerta','admin_alerta_cierre') order by data->>'hito'`;
+      const hitos = async () => (await hist()).filter(x=>x.action==="admin_alerta").map(x=>x.data.hito);
+      await Promise.all([prepararAlertasAdministrativas(momento(0),org),prepararAlertasAdministrativas(momento(0),org)]);
+      expect(await hitos()).toEqual(["alta"]);
+      await prepararAlertasAdministrativas(momento(12),org);
+      await prepararAlertasAdministrativas(momento(20),org);
+      expect(await hitos()).toEqual(["alta","intermedia","urgencia"]);
+      await sql`insert into comercial_evento(id,organization_id,actor,action,data,created_at)
+        values(${randomUUID()},${org},'admin:owner','consulta_resolver',
+          ${JSON.stringify({consultaId:id,conversationId:"conv",estado:"en_revision"})}::jsonb,${momento(21).toISOString()})`;
+      await prepararAlertasAdministrativas(momento(22),org);
+      expect(await hitos()).toContain("critica");
+      await sql`insert into message(id,organization_id,conversation_id,direction,text,created_at)
+        values(${randomUUID()},${org},'conv','out','Salida que no abre ventana',${momento(23).toISOString()})`;
+      await prepararAlertasAdministrativas(momento(24),org);
+      expect(await hitos()).toContain("ventana_vencida");
+      await sql`update conversation set last_inbound_at=${momento(24.5).toISOString()} where organization_id=${org} and id='conv'`;
+      await prepararAlertasAdministrativas(momento(25),org);
+      expect((await hist()).filter(x=>x.action==="admin_alerta_cierre").map(x=>x.data.motivo))
+        .toEqual(["ventana_actualizada","ventana_actualizada","ventana_actualizada"]);
+      const perfil={organizationId:org,userId:"owner",role:"owner"};
+      const vista=await consultaAdministrativa(perfil,"contacto");
+      expect(vista).toMatchObject({asistente:{canal:"vocero",inferenciaActiva:false}});
+      expect(vista && "gestiones" in vista && vista.gestiones).toEqual(expect.arrayContaining([
+        expect.objectContaining({id,estado:"en_revision",antiguedadHoras:expect.any(Number)}),
+      ]));
+      expect(await consultaAdministrativa({...perfil,role:"member"})).toBeNull();
+      expect(await consultaAdministrativa({...perfil,role:"bot"})).toBeNull();
+      expect(await consultaAdministrativa(perfil,"ajeno")).toEqual({noEncontrado:true});
+      await sql`insert into comercial_evento(id,organization_id,actor,action,data,created_at)
+        values(${randomUUID()},${org},'admin:owner','consulta_resolver',
+          ${JSON.stringify({consultaId:id,conversationId:"conv",estado:"resuelta"})}::jsonb,${momento(25).toISOString()})`;
+      await prepararAlertasAdministrativas(momento(26),org);
+      expect(await hitos()).toHaveLength(5);
+      expect((await hist()).filter(x=>x.action==="admin_alerta_cierre")).toHaveLength(5);
+      expect(await sql`select id from zernio_whatsapp_outbox where organization_id=${org}`).toHaveLength(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+  it("ADMIN-01 pendientes acredita alta transaccional y cancelación temprana", async () => {
+    vi.stubEnv("ADMIN_ALERTAS_ENABLED","true");
+    try {
+      const org = owner.organizationId;
+      const q = await preparar({conceptos:[{productoId:"estandar",cantidad:1}],especial:"Alcance que requiere revisión"});
+      expect(q.estado).toBe("pendiente");
+      const id = String(q.cotizacionId);
+      const eventos = () => sql`select action,data from comercial_evento where organization_id=${org}
+        and data->>'gestionId'=${id} and action in ('admin_alerta','admin_alerta_cierre')`;
+      expect(await eventos()).toEqual([expect.objectContaining({data:expect.objectContaining({hito:"alta"})})]);
+      await sql`update comercial_cotizacion set estado='rechazada' where organization_id=${org} and id=${id}`;
+      const ahora = new Date(Date.now() + 24*3_600_000);
+      await Promise.all([prepararAlertasAdministrativas(ahora,org),prepararAlertasAdministrativas(ahora,org)]);
+      expect(await eventos()).toEqual(expect.arrayContaining([
+        expect.objectContaining({action:"admin_alerta_cierre",data:expect.objectContaining({motivo:"rechazada"})}),
+      ]));
+      expect(await eventos()).toHaveLength(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+  it("ADMIN-01 pendientes aísla búsqueda, tareas humanas y auditoría", async () => {
+    vi.stubEnv("LUKAS_ADMIN_CONSULTA_ENABLED","true");
+    try {
+      const perfil = {organizationId:owner.organizationId,userId:"owner",role:"owner"};
+      const miembro = {...perfil,role:"member"};
+      const nonce = randomUUID();
+      expect(await crearTareaAdministrativa(miembro,nonce,"Tarea no autorizada",true)).toBe(false);
+      await Promise.all([crearTareaAdministrativa(perfil,nonce,"Revisar integración segura",true),
+        crearTareaAdministrativa(perfil,nonce,"Revisar integración segura",true)]);
+      const tareas = await leerTareasAdministrativas(perfil.organizationId);
+      expect(tareas).toHaveLength(1);
+      expect(await resolverTareaAdministrativa({...perfil,organizationId:"otra-org"},String(tareas[0]!.id))).toBe(false);
+      expect(await resolverTareaAdministrativa(perfil,String(tareas[0]!.id))).toBe(true);
+      expect(await resolverTareaAdministrativa(perfil,String(tareas[0]!.id))).toBe(false);
+      expect((await leerTareasAdministrativas(perfil.organizationId))[0]?.resuelta).toBeTruthy();
+      const consulta=await consultaAdministrativa(perfil,undefined,"Ficticio");
+      expect(consulta).toMatchObject({contactos:[{id:"contacto"},{id:"segundo"}]});
+      expect(await sql`select id from comercial_evento where organization_id=${perfil.organizationId}
+        and action='admin_consulta' and data->>'operacion'='buscar_cliente'`).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it.each(["entrega","incierto"] as const)("LUK-AS02 decisión contextual conserva un solo seguimiento por franja (%s)",async resultado=>{
     const org=owner.organizationId,hilo="seguimiento-lab-"+resultado,actor={...bot,conversationId:hilo};
     const wamidPrimero="wamid-seguimiento-primero-"+resultado;
@@ -1855,6 +1957,10 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     const reactivado=await avisoTardio();
     expect(reactivado).toHaveLength(1);
     expect(reactivado[0]?.data).toMatchObject({estado:'pendiente',motivo:null});
+    await sql`update conversation set last_inbound_at=clock_timestamp()-interval '25 hours' where id='conv'`;
+    await prepararAvisosComerciales();
+    expect((await avisoTardio())[0]?.data).toMatchObject({estado:'bloqueado',motivo:'ventana_cerrada_sin_plantilla'});
+    await sql`update conversation set last_inbound_at=clock_timestamp() where id='conv'`;
     await prepararAvisosComerciales();
     await prepararAvisosComerciales();
     const [encolado]=await avisoTardio();

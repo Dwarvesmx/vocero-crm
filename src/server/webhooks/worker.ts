@@ -7,6 +7,7 @@ import {
   type FilaEvento,
 } from "./eventos";
 import { procesarFuente } from "./procesar";
+import { prepararAlertasAdministrativas } from "@/server/comercial/pendientes-admin";
 import { purgarAdjuntosZernio } from "@/server/zernio/whatsapp-retencion";
 
 /**
@@ -29,6 +30,7 @@ type Estado = {
   cita: NodeJS.Timeout | null;
   citaEn: number | null;
   ultimaPurga: number;
+  ultimasAlertas?: number;
 };
 
 // En globalThis: en dev los módulos se evalúan más de una vez y todas las
@@ -101,6 +103,14 @@ export async function barrido(ahora: Date = new Date()): Promise<number> {
   try {
     const filas = await tomarPendientes(POR_TANDA, ahora);
     for (const fila of filas) await intentar(fila);
+    if (ahora.getTime() - (e.ultimasAlertas ?? 0) >= 60_000) {
+      e.ultimasAlertas = ahora.getTime();
+      try {
+        await prepararAlertasAdministrativas(ahora);
+      } catch (err) {
+        console.error("[pendientes] falló el barrido; se reintentará:", mensaje(err));
+      }
+    }
     if (ahora.getTime() - e.ultimaPurga >= PURGA_CADA_MS) {
       e.ultimaPurga = ahora.getTime();
       const borrados = await purgar(ahora);

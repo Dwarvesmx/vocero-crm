@@ -82,6 +82,9 @@ try{
   else ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/zernio-postgres.integration.test.ts",
    "-t",documentos ? "adjuntos extendidos del hilo" : "ingesta de texto|contrato bot conserva|retiene la pausa|conserva tres mensajes"+(agendaVoz ? "|Agenda persiste|voz comercial retenida" : "")],{...local,DATABASE_URL:zernioDsn,
     VOCERO_TEST_POSTGRES:"1",VOCERO_TEST_PGDATA:data});
+ } else if(process.argv.includes("--admin-pendientes")){
+  ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts",
+   "-t","ADMIN-01 pendientes|INC-01 aviso durable|LUK-AS02 revoca avisos pendientes"],local);
  } else if(process.argv.includes("--luk-as02-cierre")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","ECP y bandeja|LUK-AS02 conserva"],local);
  } else if(process.argv.includes("--luk-as02")){

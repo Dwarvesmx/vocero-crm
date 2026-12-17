@@ -66,17 +66,20 @@ try{
  } else if(process.argv.includes("--luk-as02-decisiones")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts",
    "-t","LUK-AS02 decisión contextual|LUK-AS02 revoca"],local);
- } else if(process.argv.includes("--luk-as02-continuidad") || process.argv.includes("--luk-as02-agenda-voz") || process.argv.includes("--luk-as02-documentos")){
+ } else if(process.argv.includes("--luk-as02-continuidad") || process.argv.includes("--luk-as02-agenda-voz") || process.argv.includes("--luk-as02-documentos") || process.argv.includes("--luk-as02-conocimiento")){
   const agendaVoz=process.argv.includes("--luk-as02-agenda-voz");
   const documentos=process.argv.includes("--luk-as02-documentos");
-  if(!agendaVoz && !documentos) ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts",
+  const conocimiento=process.argv.includes("--luk-as02-conocimiento");
+  if(!agendaVoz && !documentos && !conocimiento) ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts",
    "-t","LUK-AS02 pospone|LUK-AS02 revoca"],local);
   const origen=postgres(dsn,{max:1,onnotice(){}});
   try{await origen`create database vocero_zernio_test`;}finally{await origen.end();}
   const zernioDsn=dsn.replace("/postgres","/vocero_zernio_test");
   const zernio=postgres(zernioDsn,{max:1,onnotice(){}});
   try{await migrate(drizzle(zernio),{migrationsFolder:resolve("drizzle")});}finally{await zernio.end();}
-  ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/zernio-postgres.integration.test.ts",
+  if(conocimiento) ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/kb-document-postgres.integration.test.ts"],{...local,
+    DATABASE_URL:zernioDsn,MEDIA_DIR:join(dir,"kb-v1-test-media"),VOCERO_TEST_POSTGRES:"1",VOCERO_TEST_PGDATA:data});
+  else ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/zernio-postgres.integration.test.ts",
    "-t",documentos ? "adjuntos extendidos del hilo" : "ingesta de texto|contrato bot conserva|retiene la pausa|conserva tres mensajes"+(agendaVoz ? "|Agenda persiste|voz comercial retenida" : "")],{...local,DATABASE_URL:zernioDsn,
     VOCERO_TEST_POSTGRES:"1",VOCERO_TEST_PGDATA:data});
  } else if(process.argv.includes("--luk-as02-cierre")){

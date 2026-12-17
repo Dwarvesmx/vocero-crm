@@ -69,6 +69,18 @@ describe.skipIf(!enabled)("Documentos en PostgreSQL y almacenamiento aislados", 
         expect(await sql `select id from kb_entry where document_id=${id}`).toHaveLength(0);
         await expect(readMediaFile(org, id)).rejects.toThrow();
     });
+    it("indexa texto extenso por completo y retira la versión anterior al deshabilitarla", async () => {
+        const texto = "ModoNext documenta el contexto antes de orientar. ".repeat(2400);
+        const anterior = await cargarDocumento(org, "criterio.md", "text/markdown", Buffer.from(texto + " claveantigua"));
+        const vigente = await cargarDocumento(org, "criterio.md", "text/markdown", Buffer.from(texto + " clavevigente"));
+        ids.push(anterior.id, vigente.id);
+        expect(anterior.id).not.toBe(vigente.id);
+        expect(vigente.status).toBe("ready");
+        expect((await buscarDocumentos(org, "clavevigente"))[0]?.documentId).toBe(vigente.id);
+        await sql`update kb_document set enabled=false where id=${anterior.id}`;
+        expect(await buscarDocumentos(org, "claveantigua")).toEqual([]);
+        expect((await obtenerDocumento(org, anterior.id))?.enabled).toBe(false);
+    });
     it("errores de extracción quedan durables y no se recuperan como conocimiento", async () => {
         const data = await readFile(new URL("../fixtures/kb-v1/sin-texto.pdf", import.meta.url));
         const doc = await cargarDocumento(org, "sin-texto.pdf", "", data);

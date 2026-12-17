@@ -20,6 +20,7 @@ import {
   HERRAMIENTAS,
   ROLES,
   type ClaveHerramienta,
+  type ClaveRol,
 } from "@/lib/agent-roles";
 
 type Profile = {
@@ -127,15 +128,15 @@ export function AgentClient() {
     );
   }
 
-  async function cargarPreset() {
+  async function cargarPreset(role: ClaveRol) {
     if (saving) return;
     const ok = window.confirm(
-      `Cargar el rol «${ROLES.calificador.etiqueta}» reemplaza las instrucciones y las reglas de escalado, y enciende todas sus herramientas. ¿Continuar?`
+      `Cargar el rol «${ROLES[role].etiqueta}» reemplaza las instrucciones y las reglas de escalado, y carga las herramientas del rol. ¿Continuar?`
     );
     if (!ok) return;
     setSaving(true); setSaved(false); setSaveError(null);
     try {
-      const data = await guardarConfiguracionAgente("/api/agent/profile/preset", "POST", {role:"calificador"});
+      const data = await guardarConfiguracionAgente("/api/agent/profile/preset", "POST", {role});
       if (!data.profile) throw new Error("No se pudo confirmar el perfil guardado. Recarga para consultarlo.");
       setProfile(data.profile);
       setProfileDirty(false); setPresetRevision((n) => n + 1); setSaved(true);
@@ -242,7 +243,7 @@ export function AgentClient() {
           profile={profile}
           agendaEnabled={agendaEnabled}
           onTools={(tools) => void saveProfile({ tools })}
-          onPreset={() => void cargarPreset()}
+          onPreset={(role) => void cargarPreset(role)}
         />
         <ProfileSection key={presetRevision} profile={profile} onSave={saveProfile} onDirty={setProfileDirty} saving={saving} />
         <SeguimientoSection config={profile.commercialFollowup??seguimientoInicial} guardar={saveProfile} saving={saving} />
@@ -266,7 +267,7 @@ function RolSection({
   profile: Profile;
   agendaEnabled: boolean;
   onTools: (tools: ClaveHerramienta[]) => void;
-  onPreset: () => void;
+  onPreset: (role: ClaveRol) => void;
 }) {
   const rol = ROLES[profile.role as keyof typeof ROLES] ?? ROLES.calificador;
   const visibles = HERRAMIENTAS.filter((h) => !h.agenda || agendaEnabled);
@@ -288,9 +289,13 @@ function RolSection({
             </CardTitle>
             <CardDescription>{rol.descripcion}</CardDescription>
           </div>
-          <Button variant="outline" size="sm" onClick={onPreset}>
-            Cargar el rol {rol.etiqueta}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {Object.values(ROLES).map(opcion => (
+              <Button key={opcion.clave} variant="outline" size="sm" onClick={() => onPreset(opcion.clave)}>
+                Cargar {opcion.etiqueta}
+              </Button>
+            ))}
+          </div>
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -506,8 +511,7 @@ function KbSection({
           <div>
             <CardTitle>Knowledge base</CardTitle>
             <CardDescription>
-              La única fuente de verdad del agente: lo que no está aquí, no lo
-              afirma.
+              Información de apoyo para el agente. Conserva los precios y alcances vigentes en el catálogo comercial.
             </CardDescription>
           </div>
           {kbSize && (

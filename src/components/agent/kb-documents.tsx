@@ -39,8 +39,8 @@ export function KbDocuments({onDirty}: {onDirty: (dirty: boolean) => void}) {
             setBusy(false);
         }
     }
-    return <Card className="lg:col-span-2"><CardHeader><CardTitle>Documentos de conocimiento</CardTitle><CardDescription>PDF con texto (hasta 100 páginas), DOCX o TXT UTF-8. Máximo 5 MB y 100.000 caracteres por documento. Nea consulta los fragmentos pertinentes; las instrucciones del agente no se reemplazan.</CardDescription></CardHeader><CardContent className="space-y-3">
-    <input aria-label="Documento de conocimiento" type="file" accept=".pdf,.docx,.txt" disabled={busy} onChange={e => setSelected(e.target.files?.[0] ?? null)}/>
+    return <Card className="lg:col-span-2"><CardHeader><CardTitle>Documentos de conocimiento</CardTitle><CardDescription>PDF con texto, DOCX, TXT, Markdown y CSV UTF-8. Máximo 5 MiB de archivo y 5 MiB de texto extraído. Los escaneos requieren texto OCR revisado antes de indexarlos. Nea recupera fragmentos pertinentes.</CardDescription></CardHeader><CardContent className="space-y-3">
+    <input aria-label="Documento de conocimiento" type="file" accept=".pdf,.docx,.txt,.md,.csv" disabled={busy} onChange={e => setSelected(e.target.files?.[0] ?? null)}/>
     <Button disabled={busy || !selected} onClick={async () => { if (!selected)
         return; const form = new FormData(); form.append("file", selected); if (await action("/api/kb/documents", { method: "POST", body: form }))
         setSelected(null); }}>{busy ? "Procesando…" : "Incorporar documento"}</Button>

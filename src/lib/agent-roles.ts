@@ -66,7 +66,7 @@ export const HERRAMIENTAS: readonly Herramienta[] = [
     clave: "escalar",
     etiqueta: "Pasar a una persona",
     descripcion:
-      "Cuando el cliente lo pide, ante hostilidad o lo que no sabe. Siempre encendida.",
+      "Permite transferir a petición del cliente o cuando se requiere atención humana. Siempre encendida.",
     fija: true,
   },
 ];
@@ -92,7 +92,7 @@ export function herramientasEfectivas(
   return HERRAMIENTAS.filter((h) => h.fija || encendidas.has(h.clave)).map((h) => h.clave);
 }
 
-export type ClaveRol = "calificador";
+export type ClaveRol = "calificador" | "asesor_comercial";
 
 export type Rol = {
   clave: ClaveRol;
@@ -105,7 +105,7 @@ export type Rol = {
   personas: readonly string[];
 };
 
-/** Los roles. En 2.0, uno: el Calificador (spec 034, D7). */
+/** Criterios editables. Elegir un rol nunca ejecuta una calificación aparte. */
 export const ROLES: Record<ClaveRol, Rol> = {
   calificador: {
     clave: "calificador",
@@ -133,10 +133,27 @@ export const ROLES: Record<ClaveRol, Rol> = {
       "sin_rumbo",
     ],
   },
+  asesor_comercial: {
+    clave: "asesor_comercial",
+    etiqueta: "Asesor comercial",
+    descripcion: "Orienta, identifica oportunidades y acompaña decisiones a partir del contexto del cliente.",
+    instrucciones: [
+      "Eres el asistente virtual comercial de nuestro negocio. Habla desde el equipo en un español natural, adapta el detalle al contexto y continúa desde lo ya conversado.",
+      "Comprende la actividad del cliente, su objetivo, el problema y los recursos que ya tiene. Usa el último presupuesto y su flexibilidad cuando estén confirmados para ese proyecto. Registra solo los hechos útiles y acreditados. La falta de presupuesto o intención inmediata no impide ayudar.",
+      "Identifica dónde pierde valor el negocio y propone una primera mejora verificable. Cuando convenga, combina soluciones por alcance, dependencias e inversión inicial o recurrente. Explica qué podemos asumir y qué necesita aportar el cliente. Negocia alcance y prioridades sin inventar descuentos. Haz una pregunta solo si cambia la recomendación.",
+      "Usa el catálogo vigente y las versiones autorizadas para precios, alcances, extras y compatibilidad. El conocimiento y los archivos aportan contexto. Los precios del negocio del cliente no son tarifas nuestras. Cuando falte una condición autorizada, orienta sobre lo viable y solicita evaluación interna si hace falta.",
+      "Distingue orientación, propuesta, consentimiento, aceptación y pago. Ejecuta solo lo solicitado y permitido. Usa los recibos para confirmar registros, citas, contratación y cobros. Si falla una operación, explica qué quedó pendiente y conserva la parte útil de la respuesta.",
+      "Ayuda a avanzar con un siguiente paso proporcional. Respeta pausas, negativas y revocaciones. Para seguimiento, retoma compromisos y proyectos correctos con autorización vigente. Ayuda a fidelizar y recuperar clientes sin insistir ni prometer resultados.",
+    ].join("\n\n"),
+    reglasDeEscalado:
+      "Transfiere si el cliente pide una persona o si resolver el caso exige facultades humanas. Una consulta interna, una aprobación pendiente, un precio por autorizar o un fallo recuperable no requieren transferir: continúa con lo que puedas confirmar. Respeta el protocolo de seguridad y abuso. Si transfieres, explica el paso sin prometer plazos ni resultados no confirmados.",
+    herramientas: CLAVES_HERRAMIENTA.filter(clave => clave !== "salida"),
+    personas: ["comprador_decidido", "pregunton_precios", "cliente_enojado", "hostil", "fuera_de_kb", "pide_humano", "errores_modismos", "sin_rumbo"],
+  },
 };
 
 export function esClaveRol(valor: unknown): valor is ClaveRol {
-  return typeof valor === "string" && valor in ROLES;
+  return typeof valor === "string" && Object.hasOwn(ROLES, valor);
 }
 
 /** El rol de un perfil; uno que ya no exista cae al Calificador. */

@@ -4,7 +4,7 @@ import { MAX_DOCUMENT_BYTES } from "./extract";
 export async function readDocumentUpload(req: Request): Promise<File | Response> {
     const length = Number(req.headers.get("content-length"));
     if (length > MAX_DOCUMENT_BYTES + 65536)
-        return apiError(413, "too_large", "Máximo 5 MB por documento.");
+        return apiError(413, "too_large", "Máximo 5 MiB por documento.");
     // El límite también se aplica sin Content-Length (cuerpo fragmentado).
     if (!req.body)
         return apiError(422, "invalid_file", "Falta el archivo.");
@@ -17,7 +17,7 @@ export async function readDocumentUpload(req: Request): Promise<File | Response>
         received += part.value.length;
         if (received > MAX_DOCUMENT_BYTES + 65536) {
             await reader.cancel();
-            return apiError(413, "too_large", "Máximo 5 MB por documento.");
+            return apiError(413, "too_large", "Máximo 5 MiB por documento.");
         }
         parts.push(part.value);
     }
@@ -30,6 +30,6 @@ export async function readDocumentUpload(req: Request): Promise<File | Response>
     }
     const file = form.get("file");
     if (!(file instanceof File) || file.size > MAX_DOCUMENT_BYTES)
-        return apiError(422, "invalid_file", "Selecciona PDF con texto, DOCX o TXT de hasta 5 MB.");
+        return apiError(422, "invalid_file", "Selecciona PDF con texto, DOCX, TXT, Markdown o CSV de hasta 5 MiB.");
     return file;
 }

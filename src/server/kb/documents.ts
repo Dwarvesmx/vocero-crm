@@ -45,12 +45,20 @@ async function procesar(org: string, id: string, doc: typeof schema.kbDocument.$
             if (!locked || locked.status !== "processing" || locked.leasedUntil?.getTime() !== doc.leasedUntil?.getTime())
                 return;
             await tx.delete(schema.kbEntry).where(and(entryScope(org, space), eq(schema.kbEntry.documentId, id)));
-            await tx.insert(schema.kbEntry).values(chunks.map((content, index) => ({ id: `${id}_${String(index).padStart(4, "0")}`, organizationId: org, demoSpaceId: space, documentId: id, kind: "block" as const, content })));
+            // Cada lote acota los parámetros del INSERT. Toda la versión
+            // se publica atómicamente en esta transacción.
+            const batchSize = 250;
+            for (let start = 0; start < chunks.length; start += batchSize) {
+                await tx.insert(schema.kbEntry).values(chunks.slice(start, start + batchSize).map((content, index) => ({
+                    id: `${id}_${String(start + index).padStart(4, "0")}`,
+                    organizationId: org, demoSpaceId: space, documentId: id, kind: "block" as const, content,
+                })));
+            }
             await tx.update(schema.kbDocument).set({ status: "ready", error: null, leasedUntil: null, updatedAt: new Date() }).where(match(org, id, space));
         });
     }
     catch {
-        await getDb().update(schema.kbDocument).set({ status: "error", error: "No se pudo extraer texto: comprueba PDF con texto (sin contraseña), DOCX o TXT UTF-8 y los límites indicados.", leasedUntil: null, updatedAt: new Date() }).where(and(match(org, id, space), eq(schema.kbDocument.status, "processing"), eq(schema.kbDocument.leasedUntil, doc.leasedUntil!)));
+        await getDb().update(schema.kbDocument).set({ status: "error", error: "No se pudo extraer texto: comprueba PDF con texto (sin contraseña), DOCX, TXT, Markdown o CSV UTF-8 y los límites indicados.", leasedUntil: null, updatedAt: new Date() }).where(and(match(org, id, space), eq(schema.kbDocument.status, "processing"), eq(schema.kbDocument.leasedUntil, doc.leasedUntil!)));
     }
     return (await obtenerDocumento(org, id, space))!;
 }

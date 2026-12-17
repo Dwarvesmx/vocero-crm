@@ -14,9 +14,17 @@ it("rechaza PDF sin texto, binarios e información truncada", async () => {
     expect(() => validarDocumento("a.txt", "", Buffer.alloc(MAX_DOCUMENT_BYTES + 1))).toThrow();
 });
 it("limita texto y conserva contenido con solapamiento acotado", () => {
-    expect(() => fragmentarTexto("a".repeat(100001))).toThrow();
+    expect(() => fragmentarTexto("a".repeat(MAX_DOCUMENT_BYTES + 1))).toThrow();
+    expect(fragmentarTexto("a".repeat(100001) + " FIN").at(-1)).toMatch(/FIN$/);
     const text = "servicio web consultivo ".repeat(500), chunks = fragmentarTexto(text);
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.every(c => c.length <= 2000)).toBe(true);
     expect(chunks.at(-1)?.trim().endsWith("consultivo")).toBe(true);
+});
+
+
+it.each(["principios.md", "criterios.csv"])("indexa %s como datos UTF-8", async name => {
+    const chunks = await extraerDocumento(name, "text/plain", Buffer.from("Objetivo,Acción\nRecuperación,seguimiento autorizado"));
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toContain("seguimiento autorizado");
 });

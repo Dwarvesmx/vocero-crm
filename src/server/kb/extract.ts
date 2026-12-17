@@ -1,11 +1,15 @@
 import { inflateRawSync } from "node:zlib";
 export const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024;
-export const MAX_TEXT_CHARS = 100000;
-const types = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", txt: "text/plain" } as const;
+// El índice no admite más bytes de texto extraído que el presupuesto de
+// entrada. Protege memoria, almacenamiento y expansiones de PDF/Office.
+const MAX_INDEX_BYTES = MAX_DOCUMENT_BYTES;
+const types = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", txt: "text/plain", md: "text/markdown", csv: "text/csv" } as const;
 export function validarDocumento(name: string, mime: string, data: Buffer, maxBytes = MAX_DOCUMENT_BYTES) {
     const ext = name.split(".").pop()?.toLowerCase() as keyof typeof types;
-    if (!types[ext] || (mime && mime !== "application/octet-stream" && mime !== types[ext]))
-        throw new Error("Usa PDF con texto, DOCX o TXT UTF-8.");
+    const declarado = mime.split(";", 1)[0]?.trim();
+    const textoPlano = declarado === "text/plain" && (ext === "md" || ext === "csv");
+    if (!Object.hasOwn(types, ext) || (declarado && declarado !== "application/octet-stream" && declarado !== types[ext] && !textoPlano))
+        throw new Error("Usa PDF con texto, DOCX, TXT, Markdown o CSV UTF-8.");
     if (!data.length || data.length > maxBytes)
         throw new Error(`El documento debe pesar entre 1 byte y ${maxBytes / 1048576} MiB.`);
     if (ext === "pdf" && data.subarray(0, 5).toString() !== "%PDF-")
@@ -55,8 +59,8 @@ export function fragmentarTexto(text: string) {
     const clean = text.replace(/\u0000/g, "").replace(/\r\n/g, "\n").trim();
     if (!clean || !/[\p{L}\p{N}]/u.test(clean))
         throw new Error("El documento no contiene texto extraíble. Los PDF escaneados requieren OCR externo.");
-    if (clean.length > MAX_TEXT_CHARS)
-        throw new Error("El texto supera 100.000 caracteres.");
+    if (Buffer.byteLength(clean) > MAX_INDEX_BYTES)
+        throw new Error("El texto extraído supera 5 MiB. Divídelo por tema o sección.");
     const chunks: string[] = [];
     for (let start = 0; start < clean.length;) {
         let end = Math.min(start + 2000, clean.length);
@@ -81,7 +85,7 @@ export async function extraerTextoDocx(name: string, mime: string, data: Buffer,
 export async function extraerDocumento(name: string, mime: string, data: Buffer, maxBytes = MAX_DOCUMENT_BYTES) {
     const { ext } = validarDocumento(name, mime, data, maxBytes);
     let text: string;
-    if (ext === "txt")
+    if (ext === "txt" || ext === "md" || ext === "csv")
         text = new TextDecoder("utf-8", { fatal: true }).decode(data);
     else if (ext === "docx") {
         text = await extraerTextoDocx(name, mime, data, maxBytes);
@@ -91,10 +95,24 @@ export async function extraerDocumento(name: string, mime: string, data: Buffer,
         const parser = new PDFParse({ data: new Uint8Array(data), isEvalSupported: false, useSystemFonts: false });
         try {
             const info = await parser.getInfo();
-            if (info.total > 100)
-                throw new Error("El PDF supera 100 páginas.");
-            const result = await parser.getText({ pageJoiner: "" });
-            text = result.pages.map(p => p.text).join("\n\n");
+            const paginated: string[] = [];
+            let bytes = 0;
+            // PDF.js reutiliza el documento abierto. Procesar por lotes
+            // permite controlar la expansión antes de leer el resto.
+            const batchSize = 16;
+            for (let start = 1; start <= info.total; start += batchSize) {
+                const partial = Array.from({ length: Math.min(batchSize, info.total - start + 1) }, (_, i) => start + i);
+                const result = await parser.getText({ partial, pageJoiner: "" });
+                for (const page of result.pages) {
+                    if (!page.text.trim()) continue;
+                    const contenido = `Página ${page.num}\n${page.text}`;
+                    bytes += Buffer.byteLength(contenido) + 2;
+                    if (bytes > MAX_INDEX_BYTES)
+                        throw new Error("El texto extraído supera 5 MiB. Divídelo por tema o sección.");
+                    paginated.push(contenido);
+                }
+            }
+            text = paginated.join("\n\n");
         }
         finally {
             await parser.destroy();

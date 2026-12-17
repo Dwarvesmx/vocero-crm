@@ -132,3 +132,7 @@ Compartir la URL de este índice y pedir consultar sus enlaces antes de una tare
 ### LUK-AS02 · Multimedia entrante y recuperación documental
 
 Vocero conserva el original en el almacenamiento de medios existente y separa el límite de imágenes WhatsApp del de documentos. Nea consulta PDF por página, XLSX por hoja y texto por fragmento. El listado de archivos anteriores está restringido a la conversación comercial y a los originales vigentes. El conocimiento documental admite paginación bajo demanda; MOTO-01 mantiene autoridad sobre las condiciones comerciales. Regresión con PostgreSQL aislado y pruebas sintéticas de Nea. Esta entrega no agrega migraciones. Desplegar Vocero antes de Nea y revertir en orden inverso.
+
+### LUK-AS02 · Autonomía de asesoría y autoridad de fuentes
+
+Vocero incorpora el preset Asesor comercial como opción administrativa y mantiene el rol Calificador para perfiles existentes. La biblioteca administrativa incorpora Markdown y CSV UTF-8 y procesa PDF por lotes de páginas dentro del presupuesto de extracción. Los documentos deshabilitados se excluyen de la recuperación. La publicación de imágenes no aplica el preset ni cambia el contenido guardado.

@@ -1,5 +1,14 @@
 # ADMIN-01 · Lukas Administrador y pendientes operativos
 
+## Alertas de WhatsApp · corrección de saturación
+
+18 de diciembre de 2026 · PROBADO en DEV. El worker anterior encolaba hasta ocho mensajes genéricos por pasada y usaba una identidad por evento y destinatario. Distintas gestiones y distintos umbrales podían converger en el mismo minuto. La correspondencia de cada entrega histórica con su trabajo requiere el outbox.
+
+- Una salida por lote de organización, miembro y conversación de WhatsApp. Los eventos no críticos se acumulan hasta 60 s desde el primer elegible. El barrido periódico añade su intervalo habitual. Crítica o ventana vencida habilitan salida en el siguiente barrido. Dentro del lote prevalece el hito de mayor prioridad de cada gestión. El texto muestra los conteos, hasta tres referencias, estado, motivo y acción. Las cotizaciones usan la versión vigente y sus importes acreditados. El enlace HTTPS lleva a Pendientes y exige sesión y rol.
+- El evento `admin_alerta_lote` vincula las alertas, el outbox y las que seguían vigentes justo antes del transporte. El worker comprueba rol, preferencias, destinatario, cuenta, ventana y estado comercial. Un 429 explícito usa el reintento existente. Una respuesta externa incierta conserva la evidencia para conciliación. Los trabajos legados pendientes y seguros se sustituyen con motivo trazable. La corrección conserva `0051_avisos_administrativos.sql` y el journal, sin cambios de configuración.
+- Fuera de la ventana del destinatario, el texto libre queda en Vocero. Se puede enviar la plantilla de utilidad sin parámetros ya autorizada si está configurada. Mostrar un resumen dinámico fuera de ventana requiere aprobación de Meta y una configuración adicional específica. Se conservan los avisos comerciales, los umbrales y el presupuesto independiente de ADMIN-01.
+- Antes de revertir a un binario anterior, el propietario puede pausar solo las alertas administrativas por WhatsApp con `ADMIN_ALERTAS_WHATSAPP_ENABLED=false` mediante el procedimiento autorizado y esperar el redeploy. Cotejar los trabajos `admin-alerta-wa:%` pendientes y en procesamiento. Conciliar los inciertos con Zernio. El binario anterior desconoce los lotes. Conservar sus eventos, mensajes, estados y migración 0051.
+
 ## Alcance de esta fase
 
 Vocero mantiene estados, memoria, expedientes, permisos, programación, comunicaciones y auditoría. El asistente comercial y el administrativo tienen propósitos y contextos separados. El centro de pendientes y las alertas internas son deterministas; funcionan con la BD y el worker de Vocero aunque Nea o el proveedor de modelos no estén disponibles.

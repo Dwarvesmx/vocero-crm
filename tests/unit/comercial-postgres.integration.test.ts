@@ -218,10 +218,12 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
         (${alerta},${org},'sistema','admin_alerta',
         jsonb_build_object('hito','critica','tipo','consulta','gestionId',${gestion}::text),clock_timestamp()-interval '100 milliseconds')`;
       await Promise.all([prepararAlertasWhatsAppAdmin(),prepararAlertasWhatsAppAdmin()]);
-      const trabajos=()=>sql`select j.id,j.request_key,j.status,j.attempts,m.status entrega,m.scope_kind
+      const trabajos=()=>sql`select j.id,j.request_key,j.status,j.attempts,m.status entrega,m.scope_kind,m.text
         from zernio_whatsapp_outbox j join message m on j.message_id=m.id where j.request_key like 'admin-alerta-wa:%'`;
       expect(await trabajos()).toMatchObject([{status:"pendiente",scope_kind:"admin"}]);
       const job=(await trabajos())[0]!;
+      expect(job.text).toContain("Consulta interna · Alerta sintética");
+      expect(job.text).toContain(gestion);
       vi.mocked(enviarTextoWhatsAppZernio).mockRejectedValueOnce(new MetaApiError("Límite", {status:429}));
       await barrerEnviosWhatsAppZernio();
       expect(await trabajos()).toMatchObject([{status:"pendiente",attempts:1}]);
@@ -235,6 +237,100 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     } finally {
       await sql`delete from zernio_whatsapp_credentials where id='cred-admin'`;
       await sql`delete from zernio_whatsapp_outbox where request_key like 'admin-alerta-wa:%'`;
+      await sql`delete from comercial_evento where id=${alerta} or id like 'admin-alerta-wa:lote:%'`;
+      vi.unstubAllEnvs();
+    }
+  });
+  it("ADMIN-01 pendientes agrupa doce gestiones, conserva el envío incierto y excluye gestiones resueltas", async () => {
+    const org=owner.organizationId, perfil={organizationId:org,userId:"owner",role:"owner"};
+    const ahora=new Date(), antiguo=new Date(ahora.getTime()-61_000).toISOString();
+    vi.stubEnv("ZERNIO_WHATSAPP_ENABLED","true");
+    vi.stubEnv("ADMIN_ALERTAS_WHATSAPP_ENABLED","true");
+    vi.stubEnv("ADMIN_ALERTAS_WHATSAPP_RUTAS",JSON.stringify([
+      {organizacion:org,usuario:"owner",hilo:"segundo"},{organizacion:"otra-org",usuario:"owner",hilo:"ajeno"},
+    ]));
+    try {
+      await sql`insert into zernio_whatsapp_credentials(id,organization_id,account_ref,token_cipher,token_iv,token_tag,secret_cipher,secret_iv,secret_tag,enabled)
+        values('cred-admin',${org},'cuenta-sintetica','x','x','x','x','x','x',true)`;
+      await sql`update conversation set channel='whatsapp',channel_thread_ref='hilo-admin',last_inbound_at=clock_timestamp()-interval '22 hours' where id='segundo'`;
+      expect(await guardarPreferenciasAlertas(perfil,{activo:true,prioridad:"todas",inicio:0,fin:24})).toBe(true);
+      await sql`update comercial_evento set created_at=clock_timestamp()-interval '5 minutes' where id=${"admin-preferencias:"+org+":owner"}`;
+      await sql`insert into comercial_evento(id,organization_id,actor,action,data,created_at)
+        select 'consulta-lote-'||n,${org},'bot','consulta_interna',
+          jsonb_build_object('conversationId','segundo','contactoId','segundo','proyecto','Proyecto sintético '||n),
+          ${antiguo}::timestamptz from generate_series(1,12) n
+        union all
+        select 'alerta-lote-'||n,${org},'sistema','admin_alerta',
+          jsonb_build_object('tipo','consulta','gestionId','consulta-lote-'||n,'hito','intermedia'),
+          ${antiguo}::timestamptz from generate_series(1,12) n`;
+      const trabajos=()=>sql`select j.request_key,j.status,j.attempts,m.text,e.data
+        from zernio_whatsapp_outbox j join message m on m.id=j.message_id
+        join comercial_evento e on e.id=j.request_key and e.organization_id=j.organization_id
+        where j.organization_id=${org} and j.request_key like 'admin-alerta-wa:lote:%'
+        order by j.created_at`;
+      await prepararAlertasWhatsAppAdmin(new Date(ahora.getTime()-2_000));
+      expect(await trabajos()).toHaveLength(0);
+      // Una fila antigua sin intento se integra al lote sin borrar su historial.
+      await sql`insert into message(id,organization_id,conversation_id,direction,type,text,status,origin,scope_kind)
+        values('alerta-legada',${org},'segundo','out','text','Aviso genérico','pending','operator','admin')`;
+      await sql`insert into zernio_whatsapp_outbox(id,organization_id,conversation_id,message_id,account_ref,thread_ref,request_key,status)
+        values('alerta-legada',${org},'segundo','alerta-legada','cuenta-sintetica','hilo-admin',
+          'admin-alerta-wa:'||md5(jsonb_build_array('alerta-lote-1','owner')::text),'pendiente')`;
+      await Promise.all([prepararAlertasWhatsAppAdmin(ahora),prepararAlertasWhatsAppAdmin(ahora)]);
+      const [lote]=await trabajos();
+      expect(await trabajos()).toHaveLength(1);
+      expect(lote?.data.alertas).toHaveLength(12);
+      expect(lote?.text).toContain("12 asuntos por atender");
+      expect(lote?.text).toContain("Otros 9 asuntos");
+      expect(await sql`select status from zernio_whatsapp_outbox where id='alerta-legada'`).toMatchObject([{status:"cancelado"}]);
+      expect(await estadosAlertasPropias({...perfil,organizationId:"otra-org"})).toHaveLength(0);
+      expect(await estadosAlertasPropias({...perfil,userId:"otro"})).toHaveLength(0);
+      vi.resetModules();
+      const {prepararAlertasWhatsAppAdmin:prepararTrasReinicio}=await import("@/server/comercial/notificacion-admin");
+      await prepararTrasReinicio(ahora);
+      expect(await trabajos()).toHaveLength(1);
+      await sql`insert into comercial_evento(id,organization_id,actor,action,data)
+        values('cierre-lote-1',${org},'admin','consulta_resolver',
+          '{"consultaId":"consulta-lote-1","conversationId":"segundo","estado":"resuelta"}')`;
+      const envio=vi.mocked(enviarTextoWhatsAppZernio);
+      envio.mockRejectedValueOnce(new Error("ACK desconocido"));
+      await Promise.all([barrerEnviosWhatsAppZernio(),barrerEnviosWhatsAppZernio()]);
+      await barrerEnviosWhatsAppZernio();
+      const [incierto]=await trabajos();
+      expect(incierto).toMatchObject({status:"incierto",attempts:1});
+      expect(incierto?.data.vigentesAlDespacho).toHaveLength(11);
+      expect(incierto?.data.vigentesAlDespacho).not.toContain("alerta-lote-1");
+      expect(await estadosAlertasPropias(perfil)).toContainEqual(expect.objectContaining({
+        id:"alerta-lote-1",estado:"omitida",entrega:"sin envío",
+      }));
+      expect(await estadosAlertasPropias({...perfil,role:"member"})).toHaveLength(0);
+      expect(envio.mock.calls.filter(([e])=>e.idempotencyKey===lote?.request_key)).toMatchObject([
+        [{texto:expect.stringContaining("11 asuntos por atender")}],
+      ]);
+      await sql`insert into comercial_cotizacion(id,organization_id,conversation_id,contact_id,version,estado)
+        values('cotizacion-lote',${org},'segundo','segundo',2,'pendiente')`;
+      await sql`insert into comercial_version(id,organization_id,cotizacion_id,version,snapshot)
+        values ('v1-lote',${org},'cotizacion-lote',1,'{"unico":100000,"mensual":8000}'),
+        ('v2-lote',${org},'cotizacion-lote',2,'{"unico":149900,"mensual":20000}')`;
+      await sql`insert into comercial_evento(id,organization_id,actor,action,data,created_at)
+        values('critica-lote',${org},'sistema','admin_alerta',
+          '{"tipo":"cotizacion","gestionId":"cotizacion-lote","hito":"critica"}',${ahora.toISOString()}::timestamptz)`;
+      await prepararAlertasWhatsAppAdmin(ahora);
+      const [,critica]=await trabajos();
+      expect(critica?.text).toContain("crítica · umbral de 22 h");
+      expect(critica?.text).toContain("v2 · $1,499.00 MXN único · $200.00 MXN/mes");
+      expect(critica?.data.alertas).toEqual(["critica-lote"]);
+      await sql`update comercial_cotizacion set estado='rechazada' where id='cotizacion-lote'`;
+      await barrerEnviosWhatsAppZernio();
+      expect((await trabajos())[1]).toMatchObject({status:"cancelado"});
+      expect(envio.mock.calls.some(([e])=>e.idempotencyKey===critica?.request_key)).toBe(false);
+    } finally {
+      await sql`delete from zernio_whatsapp_outbox where organization_id=${org} and request_key like 'admin-alerta-wa:%'`;
+      await sql`delete from comercial_evento where organization_id=${org} and
+        (id like '%-lote-%' or id='critica-lote' or action='admin_alerta_lote')`;
+      await sql`delete from comercial_version where cotizacion_id='cotizacion-lote'`;
+      await sql`delete from comercial_cotizacion where id='cotizacion-lote'`;
+      await sql`delete from zernio_whatsapp_credentials where id='cred-admin'`;
       vi.unstubAllEnvs();
     }
   });

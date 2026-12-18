@@ -2,6 +2,15 @@
 
 2026-12-18 · LUK-AS02 PROBADO en DEV. Se conserva la evidencia de Sol Medium de Vocero 287ccb9 y Nea ba68003, con cuatro respuestas reproducidas, un folio ampliado, permiso puntual, presupuesto y continuidad sin operaciones no solicitadas. El 3.93/5 focal queda como referencia para la beta privada. El cierre técnico corrige la saturación de alertas internas en Vocero. Diez verificaciones focalizadas con PostgreSQL y transporte simulado, incluida la continuidad comercial. La validación por WhatsApp y la aceptación comercial siguen pendientes. [Agrupación, configuración y reversión](ADMIN_01.md#alertas-de-whatsapp--corrección-de-saturación).
 
+Pareja de beta privada publicada y verificada en GHCR el 18 de diciembre de 2026. Se cotejaron manifest e índice, config OCI y revisión, plataforma Linux/amd64 y bytes de las migraciones vigentes. Sin migración nueva.
+
+| Imagen | Digest de etiqueta | Manifiesto Linux/amd64 |
+|---|---|---|
+| `ghcr.io/dwarvesmx/vocero-crm:2.7.0-luk-as02.rc.24-c6775a6` | `sha256:43a6541ec5b8c0846c2ac6f2e95855d675cf69e6efc28a5c7013b53f54195d7d` | `sha256:3d583aac580ce368d0a83a53e49bd5bac6214b692af22dda31aaffc32c571e50` |
+| `ghcr.io/dwarvesmx/nea-agent:2.0.2-luk-as02.rc.24-ba68003` | `sha256:d5d81f9d41ac117e615b808eb9dccc5cdc145d568bdcaa5d61ae5a20c78a3d47` | `sha256:3db5b7ca01161b110c87b672016b6499bb39671e216d79481b66ad6b1290f29f` |
+
+El propietario hace el redeploy manual en orden Vocero → Nea y confirma ambos commits por health. El piloto requiere un canal y ámbito aislados, números autorizados y consumo independiente. El expediente operativo local de LUK-AS02 conserva la preparación del piloto y la conciliación. [Construcción de Vocero](https://github.com/Dwarvesmx/vocero-crm/actions/runs/50401423830) · [Construcción de Nea](https://github.com/Dwarvesmx/nea-agent/actions/runs/50401423706).
+
 2026-12-18 · LUK-AS02 PROBADO parcialmente en DEV. Vocero 287ccb9 y Nea 834fb4f. Se priorizan novedades del proyecto y se actualiza la vista de avisos revocados. Dos recorridos con decisiones reproducidas contra PostgreSQL aislado. Dos lecturas reales con GPT-6.2 Sol Medium vía OpenRouter y OpenAI. Resultado focal 3.875/5. Luna es independiente y corresponde a ADMIN-01. Pendientes validación autónoma, calidad y piloto. Sin nuevas imágenes ni despliegue.
 
 2026-12-18 · LUK-AS02 en DEV. El recibo de estado conserva novedades y el detalle histórico queda disponible bajo demanda. Las resoluciones administrativas se despachan con el texto autorizado y conservan permisos, ventana, outbox y acuse. Se verificó el transporte simulado con PostgreSQL aislado. El ensayo focalizado con GPT-6 Luna no acredita aún la aceptación comercial integral. Sin migración ni cambios de configuración.

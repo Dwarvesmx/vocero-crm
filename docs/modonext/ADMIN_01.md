@@ -9,6 +9,8 @@
 - Fuera de la ventana del destinatario, el texto libre queda en Vocero. Se puede enviar la plantilla de utilidad sin parámetros ya autorizada si está configurada. Mostrar un resumen dinámico fuera de ventana requiere aprobación de Meta y una configuración adicional específica. Se conservan los avisos comerciales, los umbrales y el presupuesto independiente de ADMIN-01.
 - Antes de revertir a un binario anterior, el propietario puede pausar solo las alertas administrativas por WhatsApp con `ADMIN_ALERTAS_WHATSAPP_ENABLED=false` mediante el procedimiento autorizado y esperar el redeploy. Cotejar los trabajos `admin-alerta-wa:%` pendientes y en procesamiento. Conciliar los inciertos con Zernio. El binario anterior desconoce los lotes. Conservar sus eventos, mensajes, estados y migración 0051.
 
+La candidata Vocero `2.7.0-luk-as02.rc.24-c6775a6` se publicó para Linux/amd64. La verificación adicional sobre el mismo código confirmó la plantilla sin parámetros y el aislamiento de dos organizaciones en el arnés. La corrección en WhatsApp real espera el redeploy manual y el piloto. [Pareja y digests](README.md).
+
 ## Alcance de esta fase
 
 Vocero mantiene estados, memoria, expedientes, permisos, programación, comunicaciones y auditoría. El asistente comercial y el administrativo tienen propósitos y contextos separados. El centro de pendientes y las alertas internas son deterministas; funcionan con la BD y el worker de Vocero aunque Nea o el proveedor de modelos no estén disponibles.

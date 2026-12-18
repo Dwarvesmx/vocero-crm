@@ -1,5 +1,7 @@
 # ModoNext — índice maestro Vocero / Nea
 
+2026-12-18 · LUK-AS02 PROBADO parcialmente en DEV. Vocero 287ccb9 y Nea 834fb4f. Se priorizan novedades del proyecto y se actualiza la vista de avisos revocados. Dos recorridos con decisiones reproducidas contra PostgreSQL aislado. Dos lecturas reales con GPT-6.2 Sol Medium vía OpenRouter y OpenAI. Resultado focal 3.875/5. Luna es independiente y corresponde a ADMIN-01. Pendientes validación autónoma, calidad y piloto. Sin nuevas imágenes ni despliegue.
+
 2026-12-18 · LUK-AS02 en DEV. El recibo de estado conserva novedades y el detalle histórico queda disponible bajo demanda. Las resoluciones administrativas se despachan con el texto autorizado y conservan permisos, ventana, outbox y acuse. Se verificó el transporte simulado con PostgreSQL aislado. El ensayo focalizado con GPT-6 Luna no acredita aún la aceptación comercial integral. Sin migración ni cambios de configuración.
 
 LUK-AS02 en DEV. El seguimiento por gestión comienza durante el asesoramiento y conserva su autorización y episodio al avanzar hacia cotización. Los despachos diferidos reutilizan la cola existente y respetan vigencia, cupo y ventana. La migración sigue siendo 0050. La validación focalizada con el modelo y la publicación coordinada están pendientes.

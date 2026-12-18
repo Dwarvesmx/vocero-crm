@@ -24,12 +24,15 @@ function configuracion() {
   return {url:new URL("/vocero/admin/interpretar",destino.url),secreto,presupuesto,tarifaEntrada,tarifaSalida,cuota};
 }
 
-export async function historialEjecutivo(session:SessionContext) {
+export async function historialEjecutivo(session:SessionContext, antes?:string, limite=16) {
   if (!facultadAdminConsultiva(session)) return [];
   return getSql()`select id,created_at,data from comercial_evento
     where organization_id=${session.organizationId} and actor=${"admin:"+session.userId}
       and action='admin_turno_ejecutivo' and data->>'estado'<>'en_curso'
-    order by created_at desc,id desc limit 16`;
+      and (${antes ?? null}::text is null or (created_at,id)<(select e.created_at,e.id from comercial_evento e
+        where e.id=${antes ?? null} and e.organization_id=${session.organizationId}
+        and e.actor=${"admin:"+session.userId} and e.action='admin_turno_ejecutivo'))
+    order by created_at desc,id desc limit ${limite}`;
 }
 
 export async function buscarProyectosAdmin(session:SessionContext, texto:string) {

@@ -50,11 +50,13 @@ export const SETTINGS_ITEM: NavItem = {
 export function appNavGroups({
   agenda = false,
   comercial = false,
+  administrador = false,
   role,
 }: {
   /** 015 — "Citas" solo existe si esta instancia encendió la agenda. */
   agenda?: boolean;
   comercial?: boolean;
+  administrador?: boolean;
   /** #86 — La guía de inicio solo para quien puede configurar. */
   role?: string | null;
 }): NavGroup[] {
@@ -68,6 +70,8 @@ export function appNavGroups({
   if (agenda) trabajo.push({ href: "/bookings", label: "Citas", icon: CalendarDays });
 
   if (comercial && canConfigure(role)) trabajo.push({ href: "/comercial", label: "Comercial", icon: ListChecks });
+
+  if (administrador && canConfigure(role)) trabajo.push({ href: "/comercial/administrador", label: "Lukas Administrador", icon: Sparkles });
 
   const agente: NavItem[] = [];
   // Un miembro del equipo no puede hacer ninguno de los pasos de la guía.
@@ -156,5 +160,6 @@ export function settingsSections({
 
 /** Activa si la ruta es la entrada o cuelga de ella (`/inbox/cv_123`). */
 export function isNavActive(pathname: string, href: string): boolean {
+  if (href === "/comercial" && pathname === "/comercial/administrador") return false;
   return pathname === href || pathname.startsWith(`${href}/`);
 }

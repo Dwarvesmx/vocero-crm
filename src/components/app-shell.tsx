@@ -32,6 +32,7 @@ export function AppShell({
   commit,
   agenda = false,
   comercial = false,
+  administrador = false,
   kicker,
   aviso = null,
   children,
@@ -45,6 +46,7 @@ export function AppShell({
   /** 015 — ¿esta instancia tiene agenda? Lo decide el servidor. */
   agenda?: boolean;
   comercial?: boolean;
+  administrador?: boolean;
   /** 028 — La etiqueta bajo el logo (`navKicker`). */
   kicker?: string;
   /**
@@ -98,6 +100,7 @@ export function AppShell({
         apariencia={apariencia}
         agenda={agenda}
         comercial={comercial}
+        administrador={administrador}
         kicker={kicker}
         open={navOpen}
         onClose={() => setNavOpen(false)}

@@ -123,6 +123,9 @@ try{
   await create`create database comercial_ui`;await create.end();
   const ui={...local,DATABASE_URL:dsn.replace("/postgres","/comercial_ui"),COMERCIAL_BOT_ORG_ID:"disabled-for-ui",
      ADMIN_EXEC_UI:process.argv.includes("--admin-ui")?"1":"0",LUKAS_ADMIN_CONSULTA_ENABLED:process.argv.includes("--admin-ui")?"true":"false",
+     ...(process.argv.includes("--admin-ui") && {BRAIN_DISPATCH_URL:"http://127.0.0.1:55561/vocero/dispatch",
+       LUKAS_ADMIN_AI_SECRET:"synthetic-admin-ui-separated-secret-only",LUKAS_ADMIN_AI_PRESUPUESTO_DIARIO_USD:"1",
+       LUKAS_ADMIN_AI_USD_MILLON_ENTRADA:"1",LUKAS_ADMIN_AI_USD_MILLON_SALIDA:"1",LUKAS_ADMIN_AI_TURNOS_DIARIOS:"10"}),
      LUK_AS02_UI:process.argv.includes("--luk-as02-ui")?"1":"0",CLIP_TEST:process.argv.includes("--clip")?"1":"0",MOTO_ONLY:process.argv.includes("--moto-ui")?"1":"0"};
   const dbui=postgres(ui.DATABASE_URL,{max:1,onnotice(){},connection:{TimeZone:"UTC"}});
   try{await migrate(drizzle(dbui),{migrationsFolder:resolve("drizzle")});}finally{await dbui.end();}

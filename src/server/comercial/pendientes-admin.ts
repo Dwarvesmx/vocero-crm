@@ -209,3 +209,12 @@ export async function leerPendientesAdministrativos(org: string, ahora = new Dat
     ...prioridadGestion(new Date(g.origen), g.channel === "whatsapp" && g.entrada ? new Date(g.entrada) : null, ahora),
   })), operacion, alertas, consultaSinEscrituras: true };
 }
+
+export async function contarGestionesAbiertas(org: string, contacto?: string) {
+  const sql = getSql();
+  const [fila] = await sql`select count(*)::int abiertas,
+      count(*) filter (where g.tipo='cotizacion' and g.estado='pendiente')::int cotizaciones
+    from (${gestiones(sql,org)}) g where ${estadoAbierto(sql)}
+    and (${contacto ?? null}::text is null or g.contact_id=${contacto ?? null})`;
+  return { abiertas: Number(fila?.abiertas ?? 0), cotizaciones: Number(fila?.cotizaciones ?? 0) };
+}

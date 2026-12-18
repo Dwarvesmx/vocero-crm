@@ -118,3 +118,15 @@ Para revertir tras activar envíos, apagar las banderas de WhatsApp administrati
 - `node scripts/test-comercial-isolated.mjs --luk-as02-documentos`: recepción de adjuntos y recuperación autorizada del original.
 - `pytest -q tests/test_admin_ejecutivo.py tests/test_profile.py tests/test_turn.py tests/test_comercial_runtime.py`: 75 aprobadas. El caso ejecutivo demuestra autenticación con secreto separado, expiración y repetición rechazada sin usar el modelo comercial. TypeScript también pasó.
 - Gasto adicional USD 0. El circuito mide latencia y uso de pruebas; no se extrapolan costo, calidad semántica, CPU ni memoria de producción a partir de servicios simulados. Pendiente verificar la recepción real y el modelo administrativo que apruebe el propietario.
+
+## Interfaz administrativa y desplazamiento
+
+El contenido de Lukas Administrador llegó a medir 1,461 px dentro de un área de 796 px con `overflow: hidden` en AppShell. Pendientes utilizaba la misma estructura. Ambas rutas tienen ahora su propio desplazamiento. El contrato de AppShell para Bandeja y los demás módulos conserva el recorte global.
+
+El menú principal ofrece Lukas Administrador cuando el módulo está habilitado y la sesión tiene rol de propietario o administrador. La ruta presenta áreas independientes para conversación, resumen, pendientes, tareas, notas, búsqueda, comunicaciones habilitadas y preferencias. La conversación conserva el editor separado del historial, con navegación a turnos anteriores y distinción visible entre respuestas del modelo y respuestas deterministas de Vocero.
+
+El resumen distingue el total de gestiones y cotizaciones pendientes de los conteos de una muestra operativa. Pendientes permite filtrar y agrupar los registros de su vista por cliente, proyecto, tipo, prioridad, estado, antigüedad y ventana de WhatsApp. El responsable corresponde a las tareas. Se conserva el alcance existente de hasta 100 gestiones en la vista. Las cotizaciones permanecen como registros individuales. La ventana de WhatsApp tiene un indicador independiente del estado de la cotización.
+
+Ejecutar el recorrido autenticado con `node scripts/test-comercial-isolated.mjs --admin-pendientes --admin-ui`. El navegador usa una base descartable, historial sintético y un Nea local indisponible. El teclado se representa reduciendo la altura de la ventana con foco en el editor. La prueba de teclado físico queda para el teléfono del operador.
+
+Aplicar la candidata manualmente solo a Vocero tras verificar etiqueta y commit por health. No se requieren migraciones ni variables nuevas. Para revertir, volver a Vocero `2.7.0-luk-as02.rc.22-bade230`; Nea conserva `2.0.2-luk-as02.rc.23-388d70a`. Al tratarse de un cambio de interfaz y consulta, el outbox conserva su formato y las reglas de envío.

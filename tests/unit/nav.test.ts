@@ -23,6 +23,17 @@ describe("barra lateral agrupada", () => {
     expect(contiene("owner",true)).toBe(true);
     expect(contiene("admin",true)).toBe(true);
   });
+  it("Lukas Administrador requiere el módulo y un rol autorizado", () => {
+    const aparece = (role: string, administrador: boolean) =>
+      appNavGroups({role, administrador}).flatMap(g=>g.items).some(i=>i.href==="/comercial/administrador");
+    expect(aparece("owner",true)).toBe(true);
+    expect(aparece("admin",true)).toBe(true);
+    expect(aparece("owner",false)).toBe(false);
+    expect(aparece("member",true)).toBe(false);
+    expect(isNavActive("/comercial/administrador","/comercial")).toBe(false);
+    expect(isNavActive("/comercial/pendientes","/comercial")).toBe(true);
+  });
+
   it("con todo apagado y como miembro: Trabajo, Agente y Resultados", () => {
     const groups = appNavGroups({ role: "member" });
     expect(groups.map((g) => g.title)).toEqual(["Trabajo", "Agente", undefined]);

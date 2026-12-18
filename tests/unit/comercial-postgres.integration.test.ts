@@ -207,13 +207,16 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
     try {
       await sql`insert into zernio_whatsapp_credentials(id,organization_id,account_ref,token_cipher,token_iv,token_tag,secret_cipher,secret_iv,secret_tag,enabled)
         values('cred-admin',${org},'cuenta-sintetica','x','x','x','x','x','x',true)`;
-      await sql`update conversation set channel='whatsapp',channel_thread_ref='hilo-admin',last_inbound_at=clock_timestamp() where id='segundo'`;
+      await sql`update conversation set channel='whatsapp',channel_thread_ref='hilo-admin',last_inbound_at=clock_timestamp()-interval '2 seconds' where id='segundo'`;
       expect(await guardarPreferenciasAlertas(perfil,{activo:true,prioridad:"criticas",inicio:0,fin:24})).toBe(true);
+      // El barrido compara fechas PostgreSQL (microsegundos) con su reloj JS (milisegundos).
+      await sql`update comercial_evento set created_at=clock_timestamp()-interval '1 second'
+        where organization_id=${org} and action='admin_preferencias'`;
       const gestion=randomUUID();
-      await sql`insert into comercial_evento(id,organization_id,actor,action,data) values
-        (${gestion},${org},'bot','consulta_interna','{"conversationId":"segundo","contactoId":"segundo","proyecto":"Alerta sintética"}'),
+      await sql`insert into comercial_evento(id,organization_id,actor,action,data,created_at) values
+        (${gestion},${org},'bot','consulta_interna','{"conversationId":"segundo","contactoId":"segundo","proyecto":"Alerta sintética"}',clock_timestamp()-interval '100 milliseconds'),
         (${alerta},${org},'sistema','admin_alerta',
-        jsonb_build_object('hito','critica','tipo','consulta','gestionId',${gestion}::text))`;
+        jsonb_build_object('hito','critica','tipo','consulta','gestionId',${gestion}::text),clock_timestamp()-interval '100 milliseconds')`;
       await Promise.all([prepararAlertasWhatsAppAdmin(),prepararAlertasWhatsAppAdmin()]);
       const trabajos=()=>sql`select j.id,j.request_key,j.status,j.attempts,m.status entrega,m.scope_kind
         from zernio_whatsapp_outbox j join message m on j.message_id=m.id where j.request_key like 'admin-alerta-wa:%'`;

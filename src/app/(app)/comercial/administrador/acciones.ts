@@ -11,11 +11,17 @@ import { resolverTareaAdministrativa } from "@/server/comercial/tareas-admin";
 
 const ruta="/comercial/administrador";
 const campo=(f:FormData,k:string)=>String(f.get(k)??"").trim();
-export async function conversar(form:FormData) {
+export async function conversar(_estado:{error:string}, form:FormData) {
   const session=await requireSession();
-  await turnoEjecutivo(session,{id:campo(form,"nonce"),texto:campo(form,"mensaje"),
-    contacto:campo(form,"contacto") || undefined,personal:form.get("personal")==="on"});
+  try {
+    const registrado = await turnoEjecutivo(session,{id:campo(form,"nonce"),texto:campo(form,"mensaje"),
+      contacto:campo(form,"contacto") || undefined,personal:form.get("personal")==="on"});
+    if (!registrado) return {error:"Vocero no pudo registrar esta consulta. Revisa el expediente y vuelve a intentarlo."};
+  } catch {
+    return {error:"No se pudo confirmar el turno. Revisa el historial antes de volver a enviarlo."};
+  }
   revalidatePath(ruta);
+  return {error:""};
 }
 
 export async function productividad(form:FormData) {

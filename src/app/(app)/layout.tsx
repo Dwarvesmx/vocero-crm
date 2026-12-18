@@ -1,3 +1,4 @@
+import { facultadAdminConsultiva } from "@/server/comercial/admin-consulta";
 import { comercialEnabled } from "@/server/comercial/service";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
@@ -44,6 +45,7 @@ export default async function AppLayout({
       // cliente: no puede —ni debe— leer variables de entorno.
       agenda={agendaEnabled()}
       comercial={comercialEnabled()}
+      administrador={facultadAdminConsultiva(session)}
       kicker={navKicker([...enabledChannels()])}
       aviso={<AvisoIaBanner aviso={aviso} />}
     >

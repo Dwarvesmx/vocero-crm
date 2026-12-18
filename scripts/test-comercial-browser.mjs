@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
@@ -7,6 +8,7 @@ import postgres from "postgres";
 if(process.env.COMERCIAL_TEST!=="1"||!process.env.DATABASE_URL?.includes("127.0.0.1:55546/comercial_ui"))throw Error("Solo laboratorio sintético");
 const origin="http://127.0.0.1:55547",sql=postgres(process.env.DATABASE_URL,{max:1,connection:{TimeZone:"UTC"}});
 const browser=await chromium.launch({channel:"chrome",headless:true});
+let neaIndisponible;
 try{
  const context=await browser.newContext({viewport:{width:1440,height:1000},colorScheme:"dark"});
  await context.addCookies([{url:origin,name:"vocero-apariencia",value:encodeURIComponent(JSON.stringify({tema:"noche",letra:"urbanist",tamano:"normal",densidad:"normal"}))}]);
@@ -18,23 +20,181 @@ try{
  await sql`insert into contact(id,organization_id,wa_identity,name) values('ui-contact',${org},'525500000000','Cliente sintético')`;
  await sql`insert into conversation(id,organization_id,contact_id) values('ui-conv',${org},'ui-contact')`;
  if (process.env.ADMIN_EXEC_UI === "1") {
-   const sinSesion=await browser.newContext();
-   const denegado=await sinSesion.request.get(origin+"/api/admin/consulta");
-   assert.equal(denegado.status(),401);
+   neaIndisponible=createServer((req,res)=>{
+     req.resume();
+     setTimeout(()=>res.writeHead(503).end(),800);
+   });
+   await new Promise((ok,fallo)=>neaIndisponible.once("error",fallo).listen(55561,"127.0.0.1",ok));
+   const sinSesion = await browser.newContext();
+   assert.equal((await sinSesion.request.get(origin+"/api/admin/consulta")).status(),401);
    await sinSesion.close();
-   await page.setViewportSize({width:390,height:844});
-   await page.goto(origin+"/comercial/administrador");
-   await page.getByRole("heading",{name:"Lukas Administrador",exact:true}).waitFor();
-   await page.getByRole("textbox",{name:"Mensaje para Lukas Administrador"}).fill("¿Qué está pendiente hoy?");
-   await page.getByRole("button",{name:"Consultar",exact:true}).click();
-   await page.getByText(/Resumen de Vocero/).waitFor();
-   await page.getByRole("textbox",{name:"Nueva tarea",exact:true}).fill("Revisar agenda sintética");
-   await page.getByRole("button",{name:"Crear tarea",exact:true}).click();
-   await page.getByText("Revisar agenda sintética",{exact:true}).click();
-   await page.getByRole("button",{name:"Resolver tarea",exact:true}).click();
-   await page.getByText("Revisar agenda sintética",{exact:true}).waitFor({state:"detached"});
+   const largo = Array.from({length:34},(_,i)=>`Detalle ${i+1}. La revisión del proyecto conserva presupuesto y fecha acordada.\n- Verificar el expediente\n- Confirmar el siguiente paso`).join("\n\n")+"\n\nFin de la respuesta de laboratorio. "+("anexo".repeat(28));
+   await sql`insert into comercial_evento(id,organization_id,actor,action,data,created_at)
+     select 'ui-turno-'||i,${org},${"admin:"+member.user_id},'admin_turno_ejecutivo',
+       jsonb_build_object('estado','respondido','pregunta','Turno de laboratorio '||i,
+         'respuesta',case when i=21 then ${largo}::text else 'Seguimiento comprobado '||i end,'modo','modelo'),
+       now()-(21-i)*interval '1 hour' from generate_series(1,21) i`;
+   await sql`update conversation set channel='whatsapp',last_inbound_at=now()-interval '23 hours' where id='ui-conv'`;
+   await sql`insert into comercial_evento(id,organization_id,actor,action,data,created_at)
+     select 'ui-pendiente-'||i,${org},'bot','consulta_interna',
+       jsonb_build_object('conversationId','ui-conv','contactoId','ui-contact','proyecto','Proyecto sintético '||i,
+         'tipo','alcance','consulta','Revisar la gestión del laboratorio'), now()-i*interval '2 hours'
+     from generate_series(1,18) i`;
+   await sql`insert into comercial_cotizacion(id,organization_id,conversation_id,contact_id,version,estado)
+     select 'ui-cot-pend-'||i,${org},'ui-conv','ui-contact',1,'pendiente' from generate_series(1,2) i`;
+   await sql`insert into comercial_evento(id,organization_id,actor,action,data)
+     select 'ui-alerta-'||i,${org},'sistema','admin_alerta',
+       jsonb_build_object('tipo','consulta','hito','urgencia','motivo','evidencia '||i) from generate_series(1,25) i`;
+   const rutaAdmin="/comercial/administrador", rutaPendientes="/comercial/pendientes";
+   const evidencia=resolve("../../docs/vocero/evidencias/admin-01-interfaz");
+   mkdirSync(evidencia,{recursive:true});
+   const sinCorte=async (pantalla,selector) => {
+     assert.equal(await pantalla.locator(selector).evaluate(e=>e.scrollWidth<=e.clientWidth+1),true,selector+" no debe desbordar en X");
+     assert.equal(await pantalla.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+   };
+   const hastaFinal=async (pantalla, elemento) => {
+     await elemento.focus();
+     await pantalla.keyboard.press("End");
+     await pantalla.waitForFunction(sel=>{
+       const e=document.querySelector(sel);
+       return e.scrollTop>0 && e.scrollHeight-e.scrollTop-e.clientHeight<3;
+     },await elemento.getAttribute("data-admin-scroll")!==null ? "[data-admin-scroll]" : '[aria-label="Historial de conversación"]');
+   };
+   const abrirArea=async (pantalla,nombre) => {
+     const nav = pantalla.getByRole("navigation",{name:"Áreas administrativas",exact:true});
+     if (await pantalla.locator("[data-admin-scroll] details").first().locator("summary").filter({hasText:"Áreas ·"}).isVisible()) {
+       await pantalla.locator("summary").filter({hasText:"Áreas ·"}).click();
+     }
+     await nav.getByRole("link",{name:nombre,exact:true}).click();
+   };
+   const movil=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
+     deviceScaleFactor:1,colorScheme:"dark",storageState:await context.storageState()});
+   const celular=await movil.newPage(); celular.on("pageerror",error=>errors.push(error.message));
+   for (const [nombre,pantalla,ancho,alto] of [
+     ["escritorio",page,1440,980],["portatil",page,1180,680],["movil",celular,390,844],
+   ]) {
+     await pantalla.setViewportSize({width:ancho,height:alto});
+     if (ancho<1024) {
+       await Promise.all([pantalla.waitForResponse(r=>r.url().endsWith("/api/conversations") && r.ok()),pantalla.goto(origin+"/inbox")]);
+       const menu=pantalla.getByRole("button",{name:"Abrir el menú"});
+       await menu.click();
+       await pantalla.locator('button[aria-label="Abrir el menú"][aria-expanded="true"]').waitFor();
+     } else await pantalla.goto(origin+"/inbox");
+     await pantalla.getByRole("link",{name:"Lukas Administrador",exact:true}).click();
+     await pantalla.getByRole("heading",{name:"Lukas Administrador",exact:true}).waitFor();
+     const historial=pantalla.getByRole("region",{name:"Historial de conversación"});
+     const campo=pantalla.getByRole("textbox",{name:"Mensaje para Lukas Administrador"});
+     await historial.focus(); await pantalla.keyboard.press("Home");
+     await pantalla.waitForFunction(()=>document.querySelector('[aria-label="Historial de conversación"]').scrollTop===0);
+     await hastaFinal(pantalla,historial);
+     assert.equal(await pantalla.getByText(/Fin de la respuesta de laboratorio/).isVisible(),true);
+     assert.equal(await campo.evaluate(e=>e.getBoundingClientRect().bottom<=innerHeight),true);
+     await sinCorte(pantalla,"[data-admin-scroll]");
+     await pantalla.screenshot({path:resolve(evidencia,`conversacion-${nombre}.png`),animations:"disabled"});
+     await pantalla.getByRole("link",{name:"Ver turnos anteriores"}).click();
+     await pantalla.getByText("Turno de laboratorio 1",{exact:true}).waitFor();
+     await pantalla.getByRole("link",{name:"Volver a recientes"}).click();
+
+     await abrirArea(pantalla,"Pendientes y alertas");
+     await pantalla.getByRole("heading",{name:"Pendientes administrativos",exact:true}).waitFor();
+     const scroll=pantalla.getByRole("region",{name:"Centro de pendientes"});
+     await scroll.focus(); await pantalla.keyboard.press("Home");
+     await pantalla.waitForFunction(()=>document.querySelector("[data-admin-scroll]").scrollTop===0);
+     await pantalla.screenshot({path:resolve(evidencia,`filtros-${nombre}.png`),animations:"disabled"});
+     await hastaFinal(pantalla,scroll);
+     await pantalla.locator("summary").filter({hasText:"Historial de alertas"}).click();
+     await hastaFinal(pantalla,scroll);
+     assert.equal(await pantalla.getByText(/evidencia 1$/).isVisible(),true);
+     await sinCorte(pantalla,"[data-admin-scroll]");
+     await pantalla.screenshot({path:resolve(evidencia,`pendientes-${nombre}.png`),animations:"disabled"});
+     console.log(`ADMIN-01 ${nombre} ${ancho}×${alto}: desplazamiento y últimos controles verificados.`);
+   }
+
+   await celular.goto(origin+rutaAdmin);
+   const mensaje=celular.getByRole("textbox",{name:"Mensaje para Lukas Administrador"});
+   await mensaje.focus();
+   await celular.setViewportSize({width:390,height:520});
+   await mensaje.fill("¿Qué está pendiente hoy?");
+   await celular.getByRole("button",{name:"Consultar",exact:true}).click();
+   await celular.getByRole("status").filter({hasText:"Vocero está procesando tu consulta."}).waitFor({state:"attached"});
+   await celular.getByText("Resumen de Vocero · sin modelo",{exact:true}).waitFor();
+   assert.equal(await mensaje.evaluate(e=>e.getBoundingClientRect().bottom<=innerHeight),true);
+   const [turno]=await sql`select data from comercial_evento where organization_id=${org}
+     and action='admin_turno_ejecutivo' and data->>'pregunta'='¿Qué está pendiente hoy?'`;
+   assert.equal(turno.data.modo,"resumen_vocero");
+   assert.ok(turno.data.reservadoNanoUsd>0);
+   await celular.setViewportSize({width:390,height:844});
+   await abrirArea(celular,"Tareas y recordatorios");
+   await celular.getByRole("textbox",{name:"Nueva tarea",exact:true}).fill("Revisar agenda sintética");
+   await celular.getByRole("button",{name:"Crear tarea",exact:true}).click();
+   await celular.getByText("Revisar agenda sintética",{exact:true}).click();
+   await celular.getByRole("textbox",{name:"Asunto",exact:true}).fill("Revisar agenda actualizada");
+   await celular.getByRole("button",{name:"Guardar cambios",exact:true}).click();
+   await celular.getByText("Revisar agenda actualizada",{exact:true}).waitFor();
+   await celular.reload();
+   await celular.getByText("Revisar agenda actualizada",{exact:true}).waitFor();
+   await abrirArea(celular,"Notas y acuerdos");
+   await celular.getByRole("textbox",{name:"Nota o acuerdo",exact:true}).fill("Acuerdo personal sintético persistido");
+   await celular.getByRole("button",{name:"Guardar nota",exact:true}).click();
+   await celular.getByText("Acuerdo personal sintético persistido",{exact:true}).waitFor();
+   await celular.reload();
+   await celular.getByText("Acuerdo personal sintético persistido",{exact:true}).waitFor();
+   await abrirArea(celular,"Preferencias de notificaciones");
+   await celular.getByLabel("Prioridad",{exact:true}).selectOption("criticas");
+   await Promise.all([celular.waitForResponse(res=>res.request().method()==="POST" && res.ok()),
+     celular.getByRole("button",{name:"Guardar preferencias",exact:true}).click()]);
+   await celular.reload();
+   assert.equal(await celular.getByLabel("Prioridad",{exact:true}).inputValue(),"criticas");
+   await abrirArea(celular,"Clientes y proyectos");
+   await celular.getByRole("textbox",{name:"Nombre del cliente o proyecto"}).fill("sintético");
+   await celular.getByRole("button",{name:"Buscar",exact:true}).click();
+   await celular.getByRole("link",{name:"Cliente sintético",exact:true}).waitFor();
+   await abrirArea(celular,"Resumen ejecutivo");
+   await celular.getByRole("link",{name:/Total 2 Cotizaciones pendientes/}).click();
+   await celular.getByText(/2 en la vista/).first().waitFor();
+   await celular.getByRole("textbox",{name:"Proyecto",exact:true}).fill("Proyecto sintético");
+   await celular.getByLabel("Tipo de gestión",{exact:true}).selectOption("consulta");
+   await celular.getByLabel("Estado",{exact:true}).selectOption("");
+   await celular.getByLabel("Agrupar por",{exact:true}).selectOption("tipo");
+   await celular.getByRole("button",{name:"Aplicar filtros",exact:true}).click();
+   await celular.getByRole("heading",{name:"Consulta",exact:true}).waitFor();
+   const siguiente=celular.getByRole("link",{name:"Siguiente",exact:true});
+   await siguiente.click();
+   await celular.getByText("Página 2 de 2",{exact:true}).waitFor();
+   await movil.close();
+
+   const otro=await browser.newContext();
+   const emailOtro="otro-admin@example.invalid";
+   assert.equal((await context.request.post(origin+"/api/settings/team",{headers:{origin},data:{
+     email:emailOtro,password:"synthetic-test-password",name:"Otro equipo",
+   }})).status(),201);
+   const [usuarioOtro]=await sql`select id from "user" where email=${emailOtro}`;
+   await sql`insert into organization(id,name) values('ui-otra-org','Otro equipo sintético')`;
+   await sql`update member set organization_id='ui-otra-org',role='owner' where user_id=${usuarioOtro.id}`;
+   assert.equal((await otro.request.post(origin+"/api/auth/sign-in/email",{headers:{origin},data:{
+     email:emailOtro,password:"synthetic-test-password",
+   }})).status(),200);
+   assert.equal((await otro.request.get(origin+"/api/admin/consulta?contacto=ui-contact")).status(),404);
+   const paginaOtro=await otro.newPage();
+   await paginaOtro.goto(origin+rutaAdmin);
+   await paginaOtro.getByRole("heading",{name:"Lukas Administrador",exact:true}).waitFor();
+   assert.equal(await paginaOtro.getByText("Turno de laboratorio 21",{exact:true}).count(),0);
+   await sql`update member set role='member' where organization_id='ui-otra-org'`;
+   assert.equal((await otro.request.get(origin+"/api/admin/consulta")).status(),403);
+   await paginaOtro.goto(origin+"/inbox");
+   await paginaOtro.getByRole("link",{name:"Bandeja",exact:true}).waitFor();
+   assert.equal(await paginaOtro.getByRole("link",{name:"Lukas Administrador",exact:true}).count(),0);
+   await otro.close();
+   const navegadorLocal={waitUntil:"domcontentloaded",timeout:90_000};
+   await page.goto(origin+"/inbox",navegadorLocal);
+   await page.getByText("Cliente sintético",{exact:true}).first().waitFor();
+   assert.equal(await page.locator(".app-marco main").first().evaluate(e=>getComputedStyle(e).overflowY),"hidden");
+   await page.goto(origin+"/pipeline",navegadorLocal);
+   assert.equal(await page.locator(".app-marco main").first().evaluate(e=>getComputedStyle(e).overflowY),"hidden");
+   await page.goto(origin+"/comercial",navegadorLocal);
+   await page.getByRole("link",{name:"Pendientes administrativos",exact:true}).waitFor();
    assert.deepEqual(errors,[]);
-   console.log("ADMIN-01: sesión real Better Auth, resumen y conversación sin modelo, alta y resolución por controles de Vocero.");
+   console.log("ADMIN-01: historial paginado, teclado emulado, filtros, persistencia, Nea inaccesible y aislamiento comprobados.");
  } else if (process.env.LUK_AS02_UI === "1") {
    await sql`insert into message(id,organization_id,conversation_id,direction,text,scope_kind)
      values('ui-consulta-origen',${org},'ui-conv','in','¿Pueden evaluar esta campaña?','commercial')`;
@@ -269,4 +429,4 @@ try{
  else if(process.env.MOTO_ONLY==="1")console.log("UI real: borrador y publicación de ficha MOTO-01, permisos y CSRF aprobados.");
  else if(process.env.CLIP_TEST!=="1")console.log("UI real: catálogo → aprobación v2 → aceptación → contratación → enlace → pago con evidencia; permisos/CSRF y capturas 1440/390 aprobados.");
  await context.close();
-}finally{await browser.close();await sql.end();}
+}finally{await browser.close();if(neaIndisponible)await new Promise(ok=>neaIndisponible.close(ok));await sql.end();}

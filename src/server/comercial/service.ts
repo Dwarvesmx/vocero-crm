@@ -389,8 +389,8 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
         proyecto:q.proyecto as string|null,folio:q.folio as string,version:q.version as number,estado:q.estado as string,
         avisoAutorizado:Boolean(q.consentimiento?.registrado)}))}}),
       ...(actor.userId && canConfigure(actor.role) && {consultas}),
-      ...(!actor.userId && {consultas:consultas.map(({id,proyecto,tipo,estado,consulta,respuesta,seguimientoSolicitado,seguimientoVigente,estadoAviso,ampliaciones,informacionNueva,materialesVinculados})=>({
-        id,proyecto,tipo,estado,consulta,seguimientoSolicitado,seguimientoVigente,estadoAviso,informacionNueva,materialesVinculados,
+      ...(!actor.userId && {consultas:consultas.map(({id,proyecto,tipo,estado,consulta,respuesta,seguimientoSolicitado,seguimientoVigente,estadoAviso,ampliaciones,informacionNueva,materialesVinculados,actualizadaEn})=>({
+        id,proyecto,tipo,estado,consulta,seguimientoSolicitado,seguimientoVigente,estadoAviso,informacionNueva,materialesVinculados,actualizadaEn,
         ampliaciones,
         objeto:[...objetoConsulta([consulta,...(ampliaciones??[])].join(" "))].slice(0,60),
         ...((estado!=='en_revision' || informacionNueva) && respuesta && {respuesta})

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { TransactionSql } from "postgres";
 import { leerConfigDespacho } from "@/server/brains/config";
 
-type Aviso = {org:string;hilo:string;jobId:string;proyecto:string|null;tipo:"aprobacion"|"resolucion"|"pago"};
+type Aviso = {org:string;hilo:string;jobId:string;proyecto:string|null;tipo:"aprobacion"|"pago"};
 
 // La salida acreditada ya existe en el outbox. Solo se difiere mientras Nea
 // redacta; si el cerebro no está disponible, la salida factual sigue su curso.
@@ -34,7 +34,7 @@ export async function contextoNarrativaAviso(sql:TransactionSql,org:string,hilo:
       and d.scope_kind='commercial_followup' and d.status in ('en_vuelo','entregado')
       and not (d.snapshot ? 'resultado') and j.status='pendiente' and j.not_before>clock_timestamp()
       and m.type='text'
-      and (j.request_key like 'comercial-aviso:%' or j.request_key like 'comercial-resolucion:%' or j.request_key like 'comercial-pago:%')`;
+      and (j.request_key like 'comercial-aviso:%' or j.request_key like 'comercial-pago:%')`;
   return r;
 }
 
@@ -46,10 +46,10 @@ export async function guardarNarrativaAviso(sql:TransactionSql,org:string,hilo:s
   if(fila.snapshot.resultado) return {resultadoNegocio:fila.snapshot.resultado};
   const [job]=await sql`update zernio_whatsapp_outbox set not_before=least(not_before,clock_timestamp())
     where id=${String(fila.snapshot.aviso.jobId)} and organization_id=${org} and conversation_id=${hilo}
-      and status='pendiente' and not_before>clock_timestamp() returning message_id`;
+      and status='pendiente' and not_before>clock_timestamp() returning message_id,request_key`;
   const complemento=texto?.trim();
   let resultado="aviso_factual_conservado";
-  if(job && complemento) {
+  if(job && complemento && !job.request_key.startsWith("comercial-resolucion:")) {
     const [mensaje]=await sql`update message set text=text||E'\n\n'||${complemento}
       where id=${String(job.message_id)} and organization_id=${org} and conversation_id=${hilo}
         and status='pending' and char_length(text||E'\n\n'||${complemento})<=4096 returning id`;

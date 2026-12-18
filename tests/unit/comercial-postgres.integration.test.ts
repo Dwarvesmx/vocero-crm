@@ -555,14 +555,31 @@ describe.skipIf(process.env.COMERCIAL_TEST !== "1")("Comercial V1 · PostgreSQL 
       expect((await sql`select text from message where id=${avisos[0]!.message_id}`)[0]?.text)
         .toContain("$2,998 MXN");
       expect((await sql`select text from message where id=${avisos[0]!.message_id}`)[0]?.text.split(personal)).toHaveLength(2);
-      // Simula caída de Nea para la resolución: al vencer la espera se usa la respuesta acreditada.
-      await sql`update zernio_whatsapp_outbox set not_before=clock_timestamp()-interval '1 second'
+      // La resolución autorizada sale sin inferencia ni asesoramiento añadido.
+      const textoResolucion=`Sobre «${proyecto}»: Podemos trabajar con sus dos rutas.`;
+      expect(await sql`select id from dispatch where organization_id=${org}
+        and snapshot->'aviso'->>'jobId'=${avisos[1]!.id}`).toHaveLength(0);
+      expect((await sql`select text from message where id=${avisos[1]!.message_id}`)[0]?.text).toBe(textoResolucion);
+      // Una respuesta tardía de un despacho anterior tampoco puede modificarla.
+      const avisoAnterior=randomUUID();
+      await sql`insert into dispatch(id,organization_id,conversation_id,scope_kind,snapshot,status,
+        first_message_at,last_message_at,message_ids) values(${avisoAnterior},${org},${hilo},'commercial_followup',
+        ${JSON.stringify({aviso:{jobId:avisos[1]!.id,tipo:"resolucion"}})}::jsonb,'entregado',
+        clock_timestamp(),clock_timestamp(),'[]'::jsonb)`;
+      await sql`update zernio_whatsapp_outbox set not_before=clock_timestamp()+interval '1 minute'
         where id=${avisos[1]!.id}`;
+      expect(await call(actor,{...alcance,action:"seguimiento_resultado",dispatchId:avisoAnterior,texto:personal}))
+        .toMatchObject({resultadoNegocio:"aviso_factual_conservado"});
+      expect((await sql`select text from message where id=${avisos[1]!.message_id}`)[0]?.text).toBe(textoResolucion);
       vi.mocked(enviarTextoWhatsAppZernio).mockResolvedValueOnce("wamid-prospecto-resolucion").mockResolvedValueOnce("wamid-prospecto-aprobacion");
       // El aviso de aprobación queda como último saliente para contextualizar la aceptación.
       const aprobacion=avisos.find(a=>a.request_key.startsWith("comercial-aviso:"))!;
       await sql`update zernio_whatsapp_outbox set not_before=clock_timestamp()+interval '1 hour' where id=${aprobacion.id}`;
       await barrerEnviosWhatsAppZernio();
+      expect(vi.mocked(enviarTextoWhatsAppZernio).mock.calls.map(([envio])=>envio))
+        .toContainEqual(expect.objectContaining({idempotencyKey:avisos[1]!.request_key,texto:textoResolucion}));
+      await applyStatusUpdate(org,{id:"wamid-prospecto-resolucion",status:"delivered",timestamp:String(Math.floor(Date.now()/1000))});
+      expect((await sql`select status from message where id=${avisos[1]!.message_id}`)[0]?.status).toBe("delivered");
       await sql`update message set created_at=clock_timestamp() where organization_id=${org} and id=${aprobacion.message_id}`;
       await sql`update zernio_whatsapp_outbox set not_before=clock_timestamp()-interval '1 second' where id=${aprobacion.id}`;
       await barrerEnviosWhatsAppZernio();

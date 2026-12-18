@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { getSql } from "@/lib/db";
 import { ComercialError, type Actor, type Comando } from "./contracts";
 import { evidenciaGestion, entradaPendienteDeAviso } from "./seguimiento";
-import { programarNarrativaAviso } from "./narrativa-aviso";
 import { revocacionPosterior } from "./revocacion";
 
 type Resolver = Extract<Comando,{action:"consulta_resolver"}>;
@@ -213,14 +212,13 @@ export async function prepararAvisosResolucion() {
         continue;
       }
       const mensaje=randomUUID(),job=randomUUID();
-      const texto=`Sobre «${ruta.proyecto}»: ${ruta.respuesta}\n\nSi te parece, podemos revisar juntos el siguiente paso.`;
+      const texto=`Sobre «${ruta.proyecto}»: ${ruta.respuesta}`;
       await sql`insert into message(id,organization_id,conversation_id,direction,type,text,status,origin,scope_kind,ai_generated)
         values(${mensaje},${evento.organization_id},${ruta.hilo},'out','text',${texto},'pending','operator','commercial',true)`;
       await sql`insert into zernio_whatsapp_outbox(id,organization_id,conversation_id,message_id,account_ref,thread_ref,request_key,status)
         values(${job},${evento.organization_id},${ruta.hilo},${mensaje},${ruta.cuenta},${ruta.thread},${"comercial-resolucion:"+evento.id},'pendiente')`;
       await sql`update comercial_evento set data=data||${JSON.stringify({estadoAviso:"encolado",motivoAviso:null,jobId:job})}::jsonb
         where organization_id=${evento.organization_id} and id=${evento.id}`;
-      await programarNarrativaAviso(sql,{org:evento.organization_id,hilo:ruta.hilo,jobId:job,proyecto:ruta.proyecto,tipo:"resolucion"});
     }
   });
 }

@@ -2,6 +2,15 @@
 
 2026-12-18 · LUK-AS02 contratación y pagos PROBADOS en DEV. Vocero anuncia los medios configurados antes del pedido. Para WhatsApp, Nea interpreta la decisión comercial y manda evidencia literal. Vocero valida mensaje, despacho, ámbito, versión, referencias y monto explícito antes de registrar aceptación. La información de medios no genera gestiones, pedidos ni cobros. El circuito aislado conserva Clip, SPEI, idempotencia y conciliación. Sin migraciones ni cambios financieros de configuración. El perfil se aplica por separado. Pendiente la comprobación real supervisada.
 
+RC.25 publicada y verificada en GHCR para Linux/amd64. Redeploy manual en orden Vocero → Nea. Verificar por health los commits `38bc351` y `ad15ec6`. La reversión coordinada es Nea → Vocero a RC.24, conservando pedidos, recibos, checkout y referencias.
+
+| Imagen | Digest de etiqueta | Manifiesto Linux/amd64 |
+|---|---|---|
+| `ghcr.io/dwarvesmx/vocero-crm:2.7.0-luk-as02.rc.25-38bc351` | `sha256:653f6526893f3b6b232bddfc1dd603633ea54c69d23b47ea582d82042681374b` | `sha256:27df7496c86c92607549c633fb10ddf6ae496749a0a2997440a9a85c0a2319ec` |
+| `ghcr.io/dwarvesmx/nea-agent:2.0.2-luk-as02.rc.25-ad15ec6` | `sha256:3ceb2730224ccaf47c04d0270301636296582c8305d993b69cd6dc8883eb57b0` | `sha256:018945f740b2320055e0723a15b3403b055a49dbbd540a0eb6893fe06fc253f5` |
+
+[Construcción de Vocero](https://github.com/Dwarvesmx/vocero-crm/actions/runs/50426689080) · [Construcción de Nea](https://github.com/Dwarvesmx/nea-agent/actions/runs/50426728708).
+
 2026-12-18 · LUK-AS02 PROBADO en DEV. Se conserva la evidencia de Sol Medium de Vocero 287ccb9 y Nea ba68003, con cuatro respuestas reproducidas, un folio ampliado, permiso puntual, presupuesto y continuidad sin operaciones no solicitadas. El 3.93/5 focal queda como referencia para la beta privada. El cierre técnico corrige la saturación de alertas internas en Vocero. Diez verificaciones focalizadas con PostgreSQL y transporte simulado, incluida la continuidad comercial. La validación por WhatsApp y la aceptación comercial siguen pendientes. [Agrupación, configuración y reversión](ADMIN_01.md#alertas-de-whatsapp--corrección-de-saturación).
 
 Pareja de beta privada publicada y verificada en GHCR el 18 de diciembre de 2026. Se cotejaron manifest e índice, config OCI y revisión, plataforma Linux/amd64 y bytes de las migraciones vigentes. Sin migración nueva.

@@ -109,7 +109,8 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     }
     return realFetch(input,init);
   });
-  function modelReply(body:{model:string;messages:{role:string;content:string}[]}) {
+  function modelReply(body:{model:string;messages:{role:string;content:string}[];
+    tools?:{function:{name:string;parameters:{properties:Record<string,unknown>}}}[]}) {
     const tool=(name:string,args:Record<string,unknown>)=>({role:'assistant',content:null,tool_calls:[{id:`${phase}-${modelStep}`,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
     const evidencia=body.messages.findLast(m=>m.role==='user')?.content;
     if(body.model==='fixture-es-mx'){
@@ -164,8 +165,19 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       if(modelStep===4)return tool('comercial_decision',{operacion:'autorizar',gestion:'aviso_aprobacion',cotizacionId:quote,version:1,evidencia});
     }
     if(phase==='contratacion'){
+      const texto=String(body.messages.findLast(m=>m.role==='user')?.content ?? '');
       if(!aceptarContextual && modelStep===1)return tool('comercial_buscar_cotizaciones',{folio:quote.slice(0,8)});
-      if(modelStep===(aceptarContextual?1:2))return tool('comercial_aceptar',{cotizacionId:quote,version:versionObjetivo,...(aceptarContextual?{evidencia}:{})});
+      if(modelStep===(aceptarContextual?1:2)){
+        const contextual=body.tools?.some(t=>t.function.name==='comercial_aceptar' && t.function.parameters.properties.tipoAceptacion);
+        const version=texto.match(/versión (\d+)/)?.[1];
+        const importe=texto.match(/\$([\d,]+)/)?.[1];
+        return tool('comercial_aceptar',{cotizacionId:quote,version:versionObjetivo,...(contextual?{
+          evidencia,tipoAceptacion:'explicita',
+          ...(version && {versionAceptada:Number(version)}),
+          ...(importe && {importeAceptado:Number(importe.replaceAll(',',''))*100}),
+          ...(texto.includes('catálogo digital') && {referenciaAceptacion:'catálogo digital'}),
+        }:aceptarContextual?{evidencia}:{})});
+      }
       if(modelStep===(aceptarContextual?2:3))return tool('comercial_contratar',{cotizacionId:quote,version:versionObjetivo});
     }
     if(phase==='clip' && general && modelStep===1)return tool('comercial_buscar_cotizaciones',{folio:quote.slice(0,8)});
@@ -174,6 +186,12 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
     if(phase==='clip') return {role:'assistant',content:'Sigues con el pedido que ya contrataste. Consulta el enlace de Clip en esta conversación para continuar con ese mismo pedido. El pago todavía está pendiente de confirmación en Vocero.'};
     if(phase==='clip_estado') return {role:'assistant',content:'El pago de tu pedido está confirmado por Clip. Tu contratación sigue vinculada a la misma cotización que aceptaste. Si necesitas revisar el alcance del servicio, sigo a tu disposición.'};
     if(phase==='metodos') return {role:'assistant',content:`Para asegurar que el pago corresponda al pedido correcto, revisemos a qué contratación corresponde. Mensaje recibido: ${body.messages.findLast(m=>m.role==='user')?.content}.`};
+    if(phase==='metodos_antes'){
+      const medios=process.env.CLIP_CHECKOUT_METODOS_VERIFICADOS?.includes('cash') ? '"tarjeta", "oxxo", "spei"' : '"tarjeta", "spei"';
+      expect(body.messages.some(m=>m.role==='system' && m.content?.includes('"disponibles": ['+medios+']'))).toBe(true);
+      return {role:'assistant',content:'Puedes pagar con tarjeta o transferencia. Las instrucciones corresponden al pedido cuando decidas contratar.'};
+    }
+    if(phase==='aceptacion_condicionada') return {role:'assistant',content:'Primero debemos acordar el nuevo alcance. La propuesta vigente sigue disponible para revisar.'};
     if(general && phase==='contratacion' && body.messages.some(m=>m.role==='tool' && JSON.parse(m.content).error==='intencion_aceptacion_no_acreditada')){
       const mensaje=body.messages.findLast(m=>m.role==='user')?.content ?? '';
       return {role:'assistant',content:mensaje.includes('versión 2')?'¿Qué proyecto quieres contratar? Así reviso su versión vigente.':'¿Te refieres a la página web o al catálogo digital?'};
@@ -430,8 +448,25 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
       process.env.CLIP_CHECKOUT_PILOT_ORDER_ID=previsto;
     }
     if (pruebaMetodos && !general) activarMetodos();
+    if (pruebaMetodos) {
+      const previos=calls.length;
+      phase='metodos_antes';
+      process.env.CLIP_CHECKOUT_METODOS_VERIFICADOS='debit';
+      await turn(envelope('informacion-medios','Antes de decidir, ¿con qué medios puedo pagar?'));
+      process.env.CLIP_CHECKOUT_METODOS_VERIFICADOS='debit,cash';
+      await turn(envelope('informacion-efectivo','¿También manejan efectivo para pagar?'));
+      phase='aceptacion_condicionada';
+      await turn(envelope('condicion-contrato','Me interesa la propuesta. La contrataría si agregan el servicio mensual al mismo precio.'));
+      expect(calls.slice(previos).filter(c=>['consulta_interna','aceptar','contratar','clip_enlace','clip_enlace_automatico'].includes(String(c.action)))).toHaveLength(0);
+      expect(await sql`select id from comercial_pedido where cotizacion_id=${quote}`).toHaveLength(0);
+      expect(clipPosts).toBe(0);
+      phase='contratacion';aceptarContextual=true;
+      await turn(envelope('importe-distinto','Acepto el alcance por $9,555. ¿Puedo abonar por transferencia?'));
+      expect(calls.filter(c=>c.action==='aceptar').at(-1)?.code).toBe('importe_aceptacion_distinto');
+      expect(await sql`select id from comercial_pedido where cotizacion_id=${quote}`).toHaveLength(0);
+    }
     phase='contratacion';aceptarContextual=true;
-    await turn(envelope('aceptar','Quedémonos con ese alcance que me acaban de enviar. Arranquemos con eso.'));
+    await turn(envelope('aceptar','Quedémonos con los $2,490 y el alcance aprobado. Arranquemos con eso. ¿Qué opciones de pago hay? Preferiría tarjeta o transferencia.'));
     aceptarContextual=false;
     state=await request('/api/comercial?conversationId='+conv,undefined,true);
     expect(state.pedidos,JSON.stringify(calls.filter(call=>call.action==='aceptar'||call.action==='contratar'))).toHaveLength(1);
@@ -585,7 +620,7 @@ it.skipIf(process.env.COMERCIAL_TEST!=='1')('Lukas: circuito real único con Pos
         await turn(otroCliente(3,'general-ambigua','Acepto la propuesta de $2,490.'));
         expect(calls.filter(c=>c.action==='aceptar').at(-1)?.code).toBe('intencion_aceptacion_no_acreditada');
         await turn(otroCliente(3,'general-version-anterior','Sí, acepto la versión 2.'));
-        expect(calls.filter(c=>c.action==='aceptar').at(-1)?.code).toBe('intencion_aceptacion_no_acreditada');
+        expect(calls.filter(c=>c.action==='aceptar').at(-1)?.code).toBe('version_desactualizada');
         clipId=randomUUID();
         await turn(otroCliente(3,'general-version','Sí, acepto la versión 3.'));
         expect(checks.at(-1)?.respuesta).toMatch(/Pago con Clip[\s\S]*Transferencia a BBVA/);

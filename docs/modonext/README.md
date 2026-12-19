@@ -1,5 +1,7 @@
 # ModoNext — índice maestro Vocero / Nea
 
+2026-12-18 · LUK-AS02 contratación y pagos PROBADOS en DEV. Vocero anuncia los medios configurados antes del pedido. Para WhatsApp, Nea interpreta la decisión comercial y manda evidencia literal. Vocero valida mensaje, despacho, ámbito, versión, referencias y monto explícito antes de registrar aceptación. La información de medios no genera gestiones, pedidos ni cobros. El circuito aislado conserva Clip, SPEI, idempotencia y conciliación. Sin migraciones ni cambios financieros de configuración. El perfil se aplica por separado. Pendiente la comprobación real supervisada.
+
 2026-12-18 · LUK-AS02 PROBADO en DEV. Se conserva la evidencia de Sol Medium de Vocero 287ccb9 y Nea ba68003, con cuatro respuestas reproducidas, un folio ampliado, permiso puntual, presupuesto y continuidad sin operaciones no solicitadas. El 3.93/5 focal queda como referencia para la beta privada. El cierre técnico corrige la saturación de alertas internas en Vocero. Diez verificaciones focalizadas con PostgreSQL y transporte simulado, incluida la continuidad comercial. La validación por WhatsApp y la aceptación comercial siguen pendientes. [Agrupación, configuración y reversión](ADMIN_01.md#alertas-de-whatsapp--corrección-de-saturación).
 
 Pareja de beta privada publicada y verificada en GHCR el 18 de diciembre de 2026. Se cotejaron manifest e índice, config OCI y revisión, plataforma Linux/amd64 y bytes de las migraciones vigentes. Sin migración nueva.

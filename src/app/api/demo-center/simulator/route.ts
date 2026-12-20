@@ -3,6 +3,7 @@ import { z } from "zod";
 import { withAuth, apiError, parseBody } from "@/lib/api";
 import { resolveAiProvider } from "@/lib/ai/provider";
 import { canConfigure } from "@/lib/auth/roles";
+import { demoModel } from "@/server/demo-center/infra/finance";
 import { simulatorCommand, simulatorRead, SimulatorError, configuredDemoProvider, realDemoSend, reconcileDemoOperation } from "@/server/demo-center";
 const id = z.string().min(1).max(128);
 const command = z.discriminatedUnion("action", [
@@ -39,7 +40,7 @@ export const GET = withAuth(async (actor, req: Request) => {
       const resolved = await resolveAiProvider(actor.organizationId);
       const isOpenRouter = resolved.ok && apiRoot(resolved.provider.baseUrl) === apiRoot(OPENROUTER_BASE_URL);
       return Response.json({ enabled: process.env.DEMO_REAL_ENABLED === "true",
-        model: isOpenRouter ? resolved.provider.model : null, configured: isOpenRouter });
+        model: isOpenRouter ? demoModel(resolved.provider.model) : null, configured: isOpenRouter });
     } catch {
       return apiError(503, "provider_status_unavailable", "No se pudo consultar la configuración de IA.");
     }

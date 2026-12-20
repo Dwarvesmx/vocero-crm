@@ -30,6 +30,7 @@ export async function catalogoConversacional() {
     join member u on u.organization_id=p.organization_id and u.user_id=v.created_by and u.role in ('owner','admin')
     join zernio_whatsapp_credentials z on z.organization_id=p.organization_id and z.enabled
     where p.organization_id=${org} and p.status='active'
+    and coalesce(p.visual_identity->>'demoPolicy','supervised') <> 'disabled'
     and 2=(select count(*) from demo_limits l where l.organization_id=p.organization_id and (l.space_id is null or l.space_id=p.id)
       and l.enabled and l.window_start<=clock_timestamp() and l.window_end>clock_timestamp() and l.budget_micro_usd>0)
     order by p.name limit 20`;

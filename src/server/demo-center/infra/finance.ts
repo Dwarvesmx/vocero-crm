@@ -10,11 +10,15 @@ import { dollars, microCeil, openRouterProvider, type DemoProvider } from "./ope
 
 type Send = {spaceId:string;sessionId:string;requestKey:string;text:string};
 const hash=(text:string)=>createHash("sha256").update(text).digest("hex");
+export function demoModel(commercialModel: string): string {
+  return process.env.DEMO_OPENROUTER_MODEL?.trim() || commercialModel;
+}
+
 export async function configuredDemoProvider(org:string) {
   if(process.env.DEMO_REAL_ENABLED!=="true") throw new SimulatorError("real_not_enabled",403);
   const resolved=await resolveAiProvider(org);
   if(!resolved.ok || apiRoot(resolved.provider.baseUrl)!==apiRoot(OPENROUTER_BASE_URL)) throw new SimulatorError("openrouter_required");
-  return openRouterProvider(resolved.provider.token,resolved.provider.model);
+  return openRouterProvider(resolved.provider.token,demoModel(resolved.provider.model));
 }
 export async function realDemoSend(actor:AdminActor, command:Send, provider:DemoProvider, external = false, reserveOnly = false, web = false) {
   if(external&&!reserveOnly)throw new SimulatorError("external_execution_not_enabled",403);

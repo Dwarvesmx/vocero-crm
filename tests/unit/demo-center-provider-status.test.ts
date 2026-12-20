@@ -18,6 +18,7 @@ vi.mock("@/server/demo-center", () => ({ SimulatorError: class SimulatorError ex
 
 import { GET } from "@/app/api/demo-center/simulator/route";
 import { configuredDemoProvider } from "@/server/demo-center/infra/finance";
+import { resolveAiProvider } from "@/lib/ai/provider";
 const request = () => new Request("http://localhost/api/demo-center/simulator?status=1");
 
 describe("estado autenticado del proveedor Demo Center", () => {
@@ -36,6 +37,15 @@ describe("estado autenticado del proveedor Demo Center", () => {
   it("no devuelve la configuración de otra organización", async () => {
     state.org = "org-b";
     expect(await (await GET(request())).json()).toEqual({ enabled: false, configured: false, model: null });
+  });
+  it("muestra el modelo exclusivo de demo sin cambiar el comercial", async () => {
+    vi.stubEnv("DEMO_OPENROUTER_MODEL", "  openai/gpt-4.1-nano  ");
+    expect(await (await GET(request())).json()).toEqual({
+      enabled: false, configured: true, model: "openai/gpt-4.1-nano",
+    });
+    expect(await resolveAiProvider("org-a")).toMatchObject({
+      ok: true, provider: { model: "openai/gpt-4.1-mini" },
+    });
   });
   it("rechaza a quien no tiene permisos de administración", async () => {
     state.role = "member";

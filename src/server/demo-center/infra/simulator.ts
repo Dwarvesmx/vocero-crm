@@ -32,8 +32,8 @@ export async function simulatorRead(actor: AdminActor, spaceId: string, sessionI
   const policies=await sql`select p.space_id,p.budget_micro_usd::text as budget,
     coalesce((select sum(case when o.status='settled' then coalesce(o.actual_amount,0) else greatest(o.reserved_amount,coalesce(o.actual_amount,0)) end)
       from demo_usage_operation o where o.organization_id=p.organization_id and (p.space_id is null or o.space_id=p.space_id)
-      and o.created_at>=p.window_start and o.created_at<p.window_end and o.status<>'released'),0)::text as used
-    from demo_limits p where p.organization_id=${actor.organizationId} and (p.space_id is null or p.space_id=${spaceId})`;
+      and (o.status in ('reserved','uncertain') or (o.status='settled' and coalesce(o.attempted_at,o.created_at)>=p.period_start))),0)::text as used
+    from demo_limits_effective p where p.organization_id=${actor.organizationId} and (p.space_id is null or p.space_id=${spaceId})`;
   const budgets=policies.map(p=>({scope:p.space_id?"space":"global",budget:p.budget,used:p.used,
     available:String(BigInt(p.budget)>BigInt(p.used)?BigInt(p.budget)-BigInt(p.used):0n)}));
   return { session, turns, operations, budgets };
@@ -90,17 +90,17 @@ export async function simulatorCommand(actor: AdminActor, command: SimulatorComm
     if (session && (session.state !== "active" || new Date(session.expires_at) <= now || new Date(session.idle_deadline) <= now)) {
       throw new SimulatorError("session_unavailable");
     }
-    const policies = await sql`select * from demo_limits where organization_id=${org}
+    const policies = await sql`select * from demo_limits_effective where organization_id=${org}
       and (space_id is null or space_id=${command.spaceId}) order by space_id nulls first for update`;
     if (policies.length !== 2) throw new SimulatorError("policy_required");
     const fields = ["max_duration_seconds","max_idle_seconds","max_concurrent_sessions","max_sessions_started","max_inbound_messages","max_assistant_responses","max_provider_calls"];
     for (const policy of policies) {
-      if (!policy.enabled || new Date(policy.window_start) > now || new Date(policy.window_end) <= now ||
+      if (!policy.operational ||
           fields.some(field => Number(policy[field]) <= 0)) throw new SimulatorError("policy_required");
       const scope = policy.space_id;
       const [counts] = await sql`select
         count(*) filter(where state='active' and expires_at>clock_timestamp() and idle_deadline>clock_timestamp())::int as active,
-        count(*) filter(where not exists(select 1 from demo_session_event e where e.organization_id=demo_session.organization_id and e.session_id=demo_session.id and e.type='whatsapp_demo_offered') and started_at>=${new Date(policy.window_start).toISOString()} and started_at<${new Date(policy.window_end).toISOString()})::int as started
+        count(*) filter(where not exists(select 1 from demo_session_event e where e.organization_id=demo_session.organization_id and e.session_id=demo_session.id and e.type='whatsapp_demo_offered') and started_at>=${new Date(policy.period_start).toISOString()} and started_at<${new Date(policy.period_end).toISOString()})::int as started
         from demo_session where organization_id=${org} and (${scope}::text is null or space_id=${scope})`;
       if (command.action === "start" && (counts!.active >= policy.max_concurrent_sessions || counts!.started >= policy.max_sessions_started)) {
         throw new SimulatorError("quota_exceeded", 429);
@@ -108,7 +108,7 @@ export async function simulatorCommand(actor: AdminActor, command: SimulatorComm
       if (command.action === "send") {
         const [counts] = await sql`select count(*)::int as n from demo_simulation_turn
           where organization_id=${org} and (${scope}::text is null or space_id=${scope})
-            and created_at>=${new Date(policy.window_start).toISOString()} and created_at<${new Date(policy.window_end).toISOString()}`;
+            and created_at>=${new Date(policy.period_start).toISOString()} and created_at<${new Date(policy.period_end).toISOString()}`;
         if (["max_inbound_messages","max_assistant_responses","max_provider_calls"].some(field => counts!.n >= Number(policy[field]))) {
           throw new SimulatorError("quota_exceeded", 429);
         }

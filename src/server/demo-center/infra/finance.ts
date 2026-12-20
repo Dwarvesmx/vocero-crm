@@ -61,7 +61,7 @@ export async function realDemoSend(actor:AdminActor, command:Send, provider:Demo
     if(pending)throw new SimulatorError("operation_pending");
     const [breach]=await sql`select id from demo_usage_operation where organization_id=${org} and actual_amount>reserved_amount and status='uncertain'`;
     if(breach)throw new SimulatorError("cost_breach_review_required");
-    const policies=await sql`select * from demo_limits where organization_id=${org} and (space_id is null or space_id=${space.id})
+    const policies=await sql`select * from demo_limits_effective where organization_id=${org} and (space_id is null or space_id=${space.id})
       order by space_id nulls first for update`;
     if(policies.length!==2)throw new SimulatorError("policy_required");
     const snapshot=session.limits_snapshot as Array<Record<string,unknown>>;
@@ -71,17 +71,28 @@ export async function realDemoSend(actor:AdminActor, command:Send, provider:Demo
     if(!sessionCaps.length)throw new SimulatorError("session_budget_required");
     if(sessionCaps.some(cap=>cap<=0n||BigInt(usedSession!.total)+reserved>cap))throw new SimulatorError("budget_exceeded",429);
     for(const p of policies){
-      const now=Date.now();
-      if(!p.enabled||new Date(p.window_start).getTime()>now||new Date(p.window_end).getTime()<=now)throw new SimulatorError("policy_required");
+      if(!p.operational)throw new SimulatorError("policy_required");
       const scope=p.space_id;
       const [usage]=await sql`select coalesce(sum(case when status='settled' then actual_amount else greatest(reserved_amount,coalesce(actual_amount,0)) end),0)::text as total,
         count(*) filter(where status in ('reserved','uncertain'))::int as pending,
-        count(*) filter(where attempted_at is not null)::int as calls
+        count(*) filter(where attempted_at>=${p.period_start} and status='settled')::int as calls
         from demo_usage_operation where organization_id=${org} and (${scope}::text is null or space_id=${scope})
-          and created_at>=${new Date(p.window_start).toISOString()}::timestamptz and created_at<${new Date(p.window_end).toISOString()}::timestamptz and status<>'released'`;
+          and (status in ('reserved','uncertain') or (status='settled' and coalesce(attempted_at,created_at)>=${p.period_start}))`;
       const [exception]=await sql`select coalesce(sum(extra_budget_micro_usd),0)::text as extra from demo_limit_exception
         where organization_id=${org} and space_id is not distinct from ${scope}::text and expires_at>clock_timestamp()`;
       if(BigInt(p.budget_micro_usd)<=0n||BigInt(usage!.total)+reserved>BigInt(p.budget_micro_usd)+BigInt(exception!.extra))throw new SimulatorError("budget_exceeded",429);
+      if (external && p.visitor_budget_micro_usd != null) {
+        const [visitor] = await sql`select coalesce(sum(case when o.status='settled' then o.actual_amount
+            else greatest(o.reserved_amount,coalesce(o.actual_amount,0)) end),0)::text as total
+          from demo_usage_operation o
+          join demo_session s on (s.organization_id,s.space_id,s.id)=(o.organization_id,o.space_id,o.session_id)
+          join demo_authorization a on (a.organization_id,a.space_id,a.id)=(s.organization_id,s.space_id,s.authorization_id)
+          join demo_authorization current_visitor on current_visitor.organization_id=a.organization_id
+            and current_visitor.id=${session.authorization_id} and current_visitor.phone_lookup=a.phone_lookup
+          where o.organization_id=${org} and (${scope}::text is null or o.space_id=${scope})
+            and (o.status in ('reserved','uncertain') or (o.status='settled' and coalesce(o.attempted_at,o.created_at)>=${p.visitor_period_start}))`;
+        if (BigInt(visitor!.total)+reserved>BigInt(p.visitor_budget_micro_usd)) throw new SimulatorError("budget_exceeded",429);
+      }
       if(p.max_concurrent_sessions<=0||usage!.pending>=p.max_concurrent_sessions)throw new SimulatorError("concurrency_exceeded",429);
       const cap=Math.min(p.max_provider_calls,p.max_inbound_messages,p.max_assistant_responses);
       if(cap<=0||usage!.calls+usage!.pending>=cap)throw new SimulatorError("quota_exceeded",429);
@@ -115,8 +126,8 @@ export async function realDemoSend(actor:AdminActor, command:Send, provider:Demo
       for update of p,s`;
     const [op]=await sql`select evidence from demo_usage_operation where id=${prepared.id}`;
     const saved=op?.evidence?.policies as Array<{id:string;version:number}> | undefined;
-    const current=await sql`select id,version from demo_limits where organization_id=${org}
-      and (space_id is null or space_id=${command.spaceId}) and enabled=true and window_start<=clock_timestamp() and window_end>clock_timestamp()`;
+    const current=await sql`select id,version from demo_limits_effective where organization_id=${org}
+      and (space_id is null or space_id=${command.spaceId}) and operational`;
     const samePolicies=saved?.length===2 && saved.every(p=>current.some(c=>c.id===p.id && c.version===p.version));
     if(!s || !samePolicies || (web && process.env.DEMO_WEB_ENABLED !== "true")){await sql`update demo_usage_operation set status='released' where id=${prepared.id} and status='reserved'`;return false;}
     const rows=await sql`update demo_usage_operation set status='uncertain',attempted_at=clock_timestamp()

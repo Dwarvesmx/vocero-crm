@@ -6,6 +6,7 @@ import { permiteDespachoWhatsAppZernio, type EventoWhatsAppZernio } from "@/serv
 import { posteriorAlCorte, telefonoWhatsApp } from "../domain/whatsapp";
 import { externalIdentityLookup } from "./external-session";
 import { configuredDemoProvider } from "./finance";
+import { comprobarSesionesVisitante } from "./visitor-limits";
 import { SimulatorError, simulatorCommand } from "./simulator";
 import { canalDemoWhatsApp, hashCodigo } from "./whatsapp-link";
 
@@ -23,18 +24,19 @@ const clave = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toL
 // El valor histórico "automatic" conserva el alcance piloto al actualizar la aplicación.
 async function permisoConversacional(sql: TransactionSql, org: string, space: string, phoneHash: string, policy: unknown) {
   const [access] = await sql`select
-    (select state from demo_pilot_participant where organization_id=${org} and space_id=${space}
+    (select case when state='allowed' and expires_at<=statement_timestamp() then 'expired' else state end
+      from demo_pilot_participant where organization_id=${org} and space_id=${space}
       and channel='whatsapp' and phone_lookup=${phoneHash}) as pilot,
     (select id from demo_authorization where organization_id=${org} and space_id=${space}
       and channel='whatsapp' and phone_lookup=${phoneHash} and state='active'
       and (expires_at is null or expires_at>clock_timestamp())) as authorization_id`;
-  if (!access || access.pilot === "blocked" || policy === "disabled") return null;
+  if (!access || access.pilot === "blocked" || access.pilot === "expired" || policy === "disabled") return null;
   const automatic = policy === "automatic_commercial" || policy === "automatic";
   const single = process.env.DEMO_CONVERSATIONAL_SINGLE_PARTICIPANT === "true";
   if ((policy === "automatic" || (automatic && single)) && access.pilot !== "allowed") return null;
   if (single) {
     const [scope] = await sql`select count(*)::int as total,
-      count(distinct phone_lookup) filter (where state='allowed')::int as allowed
+      count(distinct phone_lookup) filter (where state='allowed' and (expires_at is null or expires_at>statement_timestamp()))::int as allowed
       from demo_pilot_participant where organization_id=${org} and channel='whatsapp'`;
     if (automatic || scope!.total > 0) {
       if (scope!.allowed !== 1 || access.pilot !== "allowed") return null;
@@ -81,8 +83,8 @@ export async function ofrecerDemoWhatsApp(org: string, conversation: string, dis
       from demo_space p join demo_profile_version v on (v.organization_id,v.space_id,v.id)=(p.organization_id,p.id,p.current_profile_version_id)
       join member u on u.organization_id=p.organization_id and u.user_id=v.created_by and u.role in ('owner','admin')
       where p.organization_id=${org} and p.status='active' and coalesce(p.visual_identity->>'demoPolicy','supervised') <> 'disabled'
-      and exists(select 1 from demo_limits l where l.organization_id=p.organization_id and l.space_id=p.id
-        and l.enabled and clock_timestamp()>=l.window_start and clock_timestamp()<l.window_end) order by p.name`;
+      and 2=(select count(*) from demo_limits_effective l where l.organization_id=p.organization_id
+        and (l.space_id is null or l.space_id=p.id) and l.operational) order by p.name`;
     const phoneHash = createHmac("sha256", Buffer.from(getEnv().ENCRYPTION_KEY, "base64"))
       .update(JSON.stringify(["demo-phone:v1", org, phone])).digest("hex");
     const eligible = [];
@@ -102,18 +104,10 @@ export async function ofrecerDemoWhatsApp(org: string, conversation: string, dis
     }
     const { space: p, permission } = matches[0]!;
 
-    const caps = await sql`select max_sessions_started,window_start,window_end,space_id from demo_limits
-      where organization_id=${org} and (space_id is null or space_id=${p.id}) and enabled
-        and window_start<=clock_timestamp() and window_end>clock_timestamp() for update`;
+    const caps = await sql`select * from demo_limits_effective
+      where organization_id=${org} and (space_id is null or space_id=${p.id}) and operational for update`;
     if (caps.length !== 2) throw new SimulatorError("policy_required");
-    for (const cap of caps) {
-      const [used] = await sql`select count(*)::int as n from demo_session s
-        join demo_authorization a on (a.organization_id,a.space_id,a.id)=(s.organization_id,s.space_id,s.authorization_id)
-        where s.organization_id=${org} and a.phone_lookup=${phoneHash} and s.kind='external'
-        and (${cap.space_id}::text is null or s.space_id=${cap.space_id})
-        and s.started_at>=${cap.window_start} and s.started_at<${cap.window_end}`;
-      if (used!.n >= cap.max_sessions_started) throw new SimulatorError("quota_exceeded",429);
-    }
+    await comprobarSesionesVisitante(sql, org, phoneHash, caps);
 
     const [prior] = await sql`select e.metadata,l.space_id from demo_whatsapp_link l join demo_session_event e
       on (e.organization_id,e.space_id,e.session_id)=(l.organization_id,l.space_id,l.web_session_id)

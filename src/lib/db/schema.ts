@@ -1671,6 +1671,7 @@ export const demoPilotParticipant = pgTable("demo_pilot_participant", {
   channel: text("channel").notNull().default("whatsapp"),
   phoneLookup: text("phone_lookup").notNull(), phoneSuffix: text("phone_suffix").notNull(),
   state: text("state", { enum: ["allowed", "blocked"] }).notNull(),
+  expiresAt: demoTime("expires_at"),
   createdBy: text("created_by").notNull().references(() => user.id),
   updatedAt: demoTime("updated_at").notNull().defaultNow(),
 }, t => [
@@ -1692,6 +1693,10 @@ export const demoLimits = pgTable("demo_limits", {
   budgetMicroUsd: demoAmount("budget_micro_usd").notNull(),
   sessionBudgetMicroUsd: demoAmount("session_budget_micro_usd"),
   windowStart: demoTime("window_start").notNull(), windowEnd: demoTime("window_end").notNull(),
+  renewalPeriod: text("renewal_period"),
+  visitorPeriod: text("visitor_period"),
+  visitorMaxSessions: integer("visitor_max_sessions"),
+  visitorBudgetMicroUsd: bigint("visitor_budget_micro_usd", { mode: "bigint" }),
 }, t => [
   foreignKey({ columns: [t.organizationId,t.spaceId], foreignColumns: [demoSpace.organizationId,demoSpace.id] }).onDelete("restrict"),
   uniqueIndex("demo_limits_org_uq").on(t.organizationId).where(sql`${t.spaceId} is null`),
@@ -1700,6 +1705,10 @@ export const demoLimits = pgTable("demo_limits", {
     and least(${t.maxDurationSeconds}, ${t.maxIdleSeconds}, ${t.maxConcurrentSessions},
       ${t.maxSessionsStarted}, ${t.maxInboundMessages}, ${t.maxAssistantResponses},
       ${t.maxProviderCalls}, ${t.budgetMicroUsd}, ${t.sessionBudgetMicroUsd}) >= 0`),
+  check("demo_limits_periods_ck", sql`(${t.renewalPeriod} is null or ${t.renewalPeriod} in ('day','week','month'))
+    and (${t.visitorPeriod} is null or ${t.visitorPeriod} in ('day','week','month'))
+    and (${t.visitorMaxSessions} is null or ${t.visitorMaxSessions} >= 0)
+    and (${t.visitorBudgetMicroUsd} is null or ${t.visitorBudgetMicroUsd} >= 0)`),
 ]);
 
 export const demoAdminAudit = pgTable("demo_admin_audit", {

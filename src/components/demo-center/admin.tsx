@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { DemoSimulator } from "./simulator";
 import { InvitacionesDemoWeb } from "./web-admin";
 import { DemoKnowledgeAdmin } from "./knowledge";
-import { localInput, microToUsd, usdToMicro } from "./format";
+import { microToUsd, usdToMicro } from "./format";
 import type { demoKnowledge, consultarEspacio, consultarExcepciones, consultarPoliticaGlobal, listarEspacios } from "@/server/demo-center";
 
 type Spaces = Awaited<ReturnType<typeof listarEspacios>>;
@@ -14,6 +14,7 @@ type Detail = Awaited<ReturnType<typeof consultarEspacio>>;
 const sectors = ["Restaurante", "Inmobiliaria", "Consultorio", "Comercio", "Servicios", "Personalizado"];
 const inputStyle = "w-full rounded-md border bg-background px-3 py-2";
 const buttonStyle = "rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-50";
+const periods = [["day", "Diario"], ["week", "Semanal"], ["month", "Mensual"]];
 
 
 export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, knowledge, global }: { spaces: Spaces; detail: Detail; globalPolicy: Awaited<ReturnType<typeof consultarPoliticaGlobal>>; exceptions: Awaited<ReturnType<typeof consultarExcepciones>>; knowledge: Awaited<ReturnType<typeof demoKnowledge>>; global: boolean }) {
@@ -64,7 +65,6 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
   }
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [windowError, setWindowError] = useState("");
   const [sector, setSector] = useState("Personalizado");
   const space = detail?.space;
   const policy = space ? detail.limits : globalPolicy;
@@ -123,7 +123,7 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
 
   return <main className="mx-auto w-full max-w-screen-2xl space-y-6 p-4 sm:p-6">
     <header><h1 className="text-2xl font-semibold">Demo Center</h1>
-      <p className="text-sm text-muted-foreground">Configuración administrativa de demostraciones. WhatsApp aún no está disponible para las demos.</p>
+      <p className="text-sm text-muted-foreground">Configura las demostraciones web y consulta el estado de WhatsApp de cada espacio.</p>
     </header>
     <section className="grid min-w-0 gap-6 lg:grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)]">
       <nav className="space-y-3 rounded-lg border p-4" aria-label="Espacios demo">
@@ -194,12 +194,6 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
           <form id="limites" key={"limits:" + (space?.id ?? "global")} className="space-y-3 rounded-lg border p-4" onSubmit={event => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
-            const start = String(form.get("windowStart"));
-            const end = String(form.get("windowEnd"));
-            if (!start || !end || !Number.isFinite(new Date(start).getTime()) || !Number.isFinite(new Date(end).getTime()) || new Date(end).getTime() <= new Date(start).getTime()) {
-              setWindowError("Indica ambas fechas y comprueba que el fin sea posterior al inicio.");
-              return;
-            }
             for (const field of ["maxDurationSeconds", "maxIdleSeconds"]) {
               const seconds = Number(form.get(field)) * 60;
               if (!Number.isFinite(seconds) || Math.abs(seconds - Math.round(seconds)) > 0.000001) {
@@ -207,7 +201,6 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
                 return;
               }
             }
-            setWindowError("");
             const values = Object.fromEntries(limitCounters.map(([key]) => [key,
               Math.round(Number(form.get(key)) * (key === "maxDurationSeconds" || key === "maxIdleSeconds" ? 60 : 1))]));
             if (Number(values.maxIdleSeconds) > Number(values.maxDurationSeconds)) {
@@ -216,20 +209,26 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
             }
             let budget: string;
             let sessionBudget: string | null;
+            let visitorBudget: string | null;
             try {
               budget = usdToMicro(String(form.get("budgetMicroUsd")));
               const input = String(form.get("sessionBudgetMicroUsd") ?? "");
               sessionBudget = input ? usdToMicro(input) : null;
+              const visitorInput = String(form.get("visitorBudgetMicroUsd") ?? "");
+              visitorBudget = visitorInput ? usdToMicro(visitorInput) : null;
             } catch { setMessage("Introduce presupuestos válidos en USD, con hasta seis decimales."); return; }
             void send({ ...(space ? { action: "limits", id: space.id, expectedGeneration: space.generation }
               : { action: "globalLimits", expectedVersion: globalPolicy?.version ?? 0 }), limits: {
               ...values, budgetMicroUsd: budget, sessionBudgetMicroUsd: sessionBudget,
-              windowStart: new Date(start).toISOString(),
-              windowEnd: new Date(end).toISOString(), enabled: form.has("enabled"),
+              renewalPeriod: form.get("renewalPeriod"),
+              visitorPeriod: form.get("visitorPeriod") || null,
+              visitorMaxSessions: form.get("visitorMaxSessions") ? Number(form.get("visitorMaxSessions")) : null,
+              visitorBudgetMicroUsd: visitorBudget,
+              enabled: form.has("enabled"),
             } }, !space, event.currentTarget);
           }}>
             <h2 className="font-semibold">{space ? "Límites del espacio" : "Límites globales de Demo Center"}</h2>
-            <p className="text-sm text-muted-foreground">Demo Center aplica estas cuotas y presupuestos durante la operación. La ventana determina el periodo de sesiones iniciadas. Las políticas global y del espacio se aplicarán conjuntamente. Cero y el presupuesto por sesión vacío aún requieren definición operativa. La zona horaria es la del navegador.</p>
+            <p className="text-sm text-muted-foreground">Las cuotas y los presupuestos se renuevan por calendario UTC mientras la política esté habilitada. La organización y el espacio aplican sus límites conjuntamente.</p>
             <div className="grid gap-2 sm:grid-cols-2">
               {limitCounters.map(([key, label]) => <label key={key}>{label}<input className={inputStyle} name={key}
                 type="number" required min={0} step="any" max={key === "maxDurationSeconds" || key === "maxIdleSeconds" ? 35791394 : 2147483647} defaultValue={(policy?.[key] ?? 0) / (key === "maxDurationSeconds" || key === "maxIdleSeconds" ? 60 : 1)} /></label>)}
@@ -237,13 +236,21 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
                 inputMode="decimal" pattern="[0-9]{1,12}([.][0-9]{1,6})?" defaultValue={microToUsd(policy?.budgetMicroUsd ?? "0")} /></label>
               {space && <label>Presupuesto por sesión (USD)<input className={inputStyle} name="sessionBudgetMicroUsd"
                 inputMode="decimal" pattern="[0-9]{1,12}([.][0-9]{1,6})?" defaultValue={microToUsd(policy?.sessionBudgetMicroUsd)} /></label>}
-              <label>Inicio de ventana obligatorio (hora local)<input className={inputStyle} name="windowStart" type="datetime-local" step="1"
-                required defaultValue={localInput(policy?.windowStart)} /></label>
-              <label>Fin de ventana obligatorio (hora local)<input aria-invalid={!!windowError} aria-describedby={windowError ? "window-error" : undefined} className={inputStyle} name="windowEnd" type="datetime-local" step="1"
-                required defaultValue={localInput(policy?.windowEnd)} /></label>
+              <label>Renovación de cuotas y presupuesto<select className={inputStyle} name="renewalPeriod" defaultValue={policy?.renewalPeriod ?? "month"}>
+                {periods.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
             </div>
-            {windowError && <p id="window-error" role="alert" className="text-sm text-red-700">{windowError}</p>}
-            <label className="block"><input type="checkbox" name="enabled" defaultChecked={policy?.enabled ?? true} /> Política habilitada</label>
+            <details>
+              <summary>Cuota y presupuesto por visitante de WhatsApp</summary>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                <label>Renovación por visitante<select className={inputStyle} name="visitorPeriod" defaultValue={policy?.visitorPeriod ?? ""}>
+                  <option value="">Igual a esta política</option>{periods.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                <label>Sesiones por visitante<input className={inputStyle} name="visitorMaxSessions" type="number" min={0} max={2147483647}
+                  placeholder="Igual a la cuota de esta política" defaultValue={policy?.visitorMaxSessions ?? ""} /></label>
+                <label>Presupuesto por visitante (USD)<input className={inputStyle} name="visitorBudgetMicroUsd" inputMode="decimal"
+                  pattern="[0-9]{1,12}([.][0-9]{1,6})?" placeholder="Opcional" defaultValue={microToUsd(policy?.visitorBudgetMicroUsd)} /></label>
+              </div>
+            </details>
+            <label className="block"><input type="checkbox" name="enabled" defaultChecked={policy?.enabled ?? false} /> Política habilitada</label>
             <button className={buttonStyle} disabled={busy}>Guardar límites</button>
           </form>
         <form key={"exception:" + (space?.id ?? "global")} className="space-y-3 rounded-lg border p-4" onSubmit={event => {
@@ -286,14 +293,18 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
             <p className="text-sm text-muted-foreground">El acceso piloto es persistente; cada demostración sigue requiriendo consentimiento y respetando cuarentenas y límites.</p>
             <form className="space-y-2" onSubmit={event => {
               event.preventDefault();
+              const form = new FormData(event.currentTarget);
+              const expiration = String(form.get("expiresAt") ?? "");
               void send({ action: "pilotAllow", id: space.id, expectedGeneration: space.generation,
-                phone: new FormData(event.currentTarget).get("phone") }, false, event.currentTarget, true);
+                phone: form.get("phone"), expiresAt: expiration ? new Date(expiration).toISOString() : null }, false, event.currentTarget, true);
             }}>
               <label className="block">Teléfono internacional<input className={inputStyle} type="tel" name="phone" required placeholder="+521234567890" maxLength={16} /></label>
+              <label className="block">Vencimiento opcional<input className={inputStyle} type="datetime-local" name="expiresAt" /></label>
               <button className={buttonStyle} disabled={busy}>Autorizar piloto</button>
             </form>
             <ul className="space-y-2">{detail.pilots.map(item => <li key={item.id} className="flex items-center justify-between gap-2">
-              <span>•••• {item.suffix} · {item.state === "blocked" ? "Bloqueado" : "Piloto autorizado"}</span>
+              <span>•••• {item.suffix} · {item.state === "blocked" ? "Bloqueado" : "Piloto autorizado"}
+                {item.expiresAt && <> · Vence {new Date(item.expiresAt).toLocaleString()}</>}</span>
               {item.state === "allowed" && <button type="button" className={buttonStyle} disabled={busy} onClick={() => {
                 if (window.confirm("¿Bloquear este participante del piloto?"))
                   void send({ action: "pilotBlock", id: space.id, expectedGeneration: space.generation, participantId: item.id });

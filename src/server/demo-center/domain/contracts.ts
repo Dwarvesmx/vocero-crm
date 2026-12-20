@@ -18,13 +18,20 @@ const profileInput = z.object({
 const revision = { id: z.string().min(1).max(128), expectedGeneration: z.number().int().positive() };
 const counter = z.number().int().min(0).max(2147483647);
 const money = z.string().regex(/^\d{1,18}$/);
+const period = z.enum(["day", "week", "month"]);
 export const limitsInput = z.object({
   maxDurationSeconds: counter, maxIdleSeconds: counter, maxConcurrentSessions: counter,
   maxSessionsStarted: counter, maxInboundMessages: counter, maxAssistantResponses: counter,
   maxProviderCalls: counter, budgetMicroUsd: money, sessionBudgetMicroUsd: money.nullable(),
-  windowStart: z.string().datetime(), windowEnd: z.string().datetime(), enabled: z.boolean(),
-}).strict().refine(v => Date.parse(v.windowEnd) > Date.parse(v.windowStart) && v.maxIdleSeconds <= v.maxDurationSeconds,
-  "Revisa la ventana y los límites de tiempo.");
+  renewalPeriod: period.optional(),
+  visitorPeriod: period.nullable().optional(),
+  visitorMaxSessions: counter.nullable().optional(),
+  visitorBudgetMicroUsd: money.nullable().optional(),
+  windowStart: z.string().datetime().optional(), windowEnd: z.string().datetime().optional(), enabled: z.boolean(),
+}).strict().refine(v => v.maxIdleSeconds <= v.maxDurationSeconds && (v.renewalPeriod
+  ? !v.windowStart && !v.windowEnd
+  : !!v.windowStart && !!v.windowEnd && Date.parse(v.windowEnd) > Date.parse(v.windowStart)),
+  "Revisa el periodo y los límites de tiempo.");
 export const adminCommand = z.discriminatedUnion("action", [
   z.object({ action: z.literal("create"), space: spaceInput }).strict(),
   z.object({ action: z.literal("edit"), ...revision, space: spaceInput }).strict(),
@@ -33,7 +40,8 @@ export const adminCommand = z.discriminatedUnion("action", [
   z.object({ action: z.literal("authorize"), ...revision, phone: z.string().trim().regex(/^\+[1-9][0-9]{7,14}$/),
     expiresAt: z.string().datetime().nullable() }).strict(),
   z.object({ action: z.literal("revoke"), ...revision, authorizationId: z.string().min(1).max(128) }).strict(),
-  z.object({ action: z.literal("pilotAllow"), ...revision, phone: z.string().trim().regex(/^\+[1-9][0-9]{7,14}$/) }).strict(),
+  z.object({ action: z.literal("pilotAllow"), ...revision, phone: z.string().trim().regex(/^\+[1-9][0-9]{7,14}$/),
+    expiresAt: z.string().datetime().nullable().optional() }).strict(),
   z.object({ action: z.literal("pilotBlock"), ...revision, participantId: z.string().min(1).max(128) }).strict(),
   z.object({ action: z.literal("pilotUnblock"), ...revision, participantId: z.string().min(1).max(128) }).strict(),
   z.object({ action: z.literal("limits"), ...revision, limits: limitsInput }).strict(),

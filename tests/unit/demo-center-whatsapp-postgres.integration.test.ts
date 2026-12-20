@@ -13,6 +13,7 @@ import { POST as OFRECER } from "@/app/api/bot/demo/offer/route";
 import { liberarSalidaZernio } from "@/server/zernio/whatsapp-autorizacion";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -24,6 +25,9 @@ import { cerrarVinculoWhatsApp, estadoVinculoWhatsApp, prepararVinculoWhatsApp, 
 import { guardarZernioWhatsApp } from "@/server/zernio/whatsapp-credenciales";
 import { tomarPendientes, marcarEntregado } from "@/server/dispatch/outbox";
 import { simulatorCommand } from "@/server/demo-center/infra/simulator";
+import { realDemoSend } from "@/server/demo-center/infra/finance";
+import { comprobarSesionesVisitante } from "@/server/demo-center/infra/visitor-limits";
+import type { DemoProvider } from "@/server/demo-center/infra/openrouter";
 import { POST as SESION } from "@/app/api/bot/demo/session/route";
 import { POST as FINANZAS } from "@/app/api/bot/demo/finance/route";
 import { POST as GENERAR } from "@/app/api/bot/demo/generate/route";
@@ -155,6 +159,76 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
     expect(code).toMatch(/^MODONEXT-DEMO [\w-]{32}$/);
     return { web: String(web.id), code };
   }
+
+  it("renueva cuotas, aísla visitantes y conserva reservas entre periodos", async () => {
+    const orgPeriodos = "periodos-demo";
+    const scope = { organizationId: orgPeriodos, userId: owner };
+    await sql`insert into organization(id,name) values(${orgPeriodos},'Periodos ficticios')`;
+    for (const space of ["periodos-a", "periodos-b"]) {
+      await sql`insert into demo_space(id,organization_id,name,commercial_name,sector,status)
+        values(${space},${orgPeriodos},${space},${space},'Ficticio','active')`;
+      await sql`insert into demo_profile_version(id,organization_id,space_id,version,name,tone,instructions,escalation_rules,greeting,role,created_by)
+        values(${space+"-profile"},${orgPeriodos},${space},1,'Ficticio','Amable','Ficticio','','','Información',${owner})`;
+      await sql`update demo_space set current_profile_version_id=${space+"-profile"} where id=${space}`;
+    }
+    for (const space of [null, "periodos-a", "periodos-b"]) {
+      await sql`insert into demo_limits(id,organization_id,space_id,max_duration_seconds,max_idle_seconds,max_concurrent_sessions,
+        max_sessions_started,max_inbound_messages,max_assistant_responses,max_provider_calls,budget_micro_usd,session_budget_micro_usd,
+        window_start,window_end,renewal_period,visitor_period,visitor_max_sessions,visitor_budget_micro_usd)
+        values(${space ?? "periodos-global"},${orgPeriodos},${space},900,300,4,2,10,10,10,50,100,
+        '1970-01-01','1970-01-02',${space ? "day" : "month"},'week',1,20)`;
+    }
+    const a = await simulatorCommand(scope, { action:"start", spaceId:"periodos-a",requestKey:randomUUID() });
+    const b = await simulatorCommand(scope, { action:"start", spaceId:"periodos-b",requestKey:randomUUID() });
+    await expect(simulatorCommand(scope, {action:"start",spaceId:"periodos-a",requestKey:randomUUID()})).rejects.toMatchObject({code:"quota_exceeded"});
+    await sql`update demo_session set started_at=clock_timestamp()-interval '40 days' where id=${a.id}`;
+    await simulatorCommand(scope, {action:"start",spaceId:"periodos-a",requestKey:randomUUID()});
+    const limits = await sql`select * from demo_limits_effective where organization_id=${orgPeriodos} and space_id is null`;
+    expect(limits[0]?.operational).toBe(true);
+    await sql`insert into demo_authorization(id,organization_id,space_id,canonical_phone,phone_lookup,phone_suffix,created_by)
+      values('periodos-auth',${orgPeriodos},'periodos-a','{}','visitante-a','0001',${owner})`;
+    await sql`insert into contact(id,organization_id,wa_identity,name) values('periodos-contact',${orgPeriodos},'525500000001','Visitante ficticio')`;
+    await sql`insert into conversation(id,organization_id,contact_id,channel) values('periodos-conv',${orgPeriodos},'periodos-contact','whatsapp')`;
+    await sql`insert into demo_session(id,organization_id,space_id,authorization_id,conversation_id,kind,request_key,profile_version_id,route_generation,state,started_at,expires_at,idle_deadline,last_activity_at,limits_snapshot)
+      values('periodos-visitor',${orgPeriodos},'periodos-a','periodos-auth','periodos-conv','external','visitante-a','periodos-a-profile',1,'closed',
+        clock_timestamp(),clock_timestamp()+interval '1 minute',clock_timestamp()+interval '1 minute',clock_timestamp(),'[]')`;
+    await expect(sql.begin(tx => comprobarSesionesVisitante(tx,orgPeriodos,"visitante-a",limits))).rejects.toMatchObject({code:"quota_exceeded"});
+    await expect(sql.begin(tx => comprobarSesionesVisitante(tx,orgPeriodos,"visitante-b",limits))).resolves.toBeUndefined();
+    await sql`update demo_session set started_at=clock_timestamp()-interval '8 days' where id='periodos-visitor'`;
+    await expect(sql.begin(tx => comprobarSesionesVisitante(tx,orgPeriodos,"visitante-a",limits))).resolves.toBeUndefined();
+    await sql`insert into demo_usage_operation(id,organization_id,space_id,session_id,operation_key,kind,status,reserved_amount,created_at)
+      values('periodos-reserva',${orgPeriodos},'periodos-a',${a.id},'vieja','provider_call','uncertain',40,clock_timestamp()-interval '40 days')`;
+    const provider: DemoProvider = {
+      quote: async () => ({model:"fixture/model",prompt:"0",completion:"0",context:100000,output:8,reserve:"20"}),
+      execute: vi.fn(async () => ({id:"periodos-gen",text:"Ficticio",cost:"0.000005",usage:null,model:"fixture/model"})),
+      reconcile: async () => ({cost:"0.000005",usage:null}),
+    };
+    const send = () => realDemoSend(scope,{spaceId:"periodos-b",sessionId:String(b.id),requestKey:"periodos-nueva",text:"Hola"},provider);
+    await expect(send()).rejects.toMatchObject({code:"budget_exceeded"});
+    expect(provider.execute).not.toHaveBeenCalled();
+    await sql`update demo_usage_operation set status='settled',actual_amount=40 where id='periodos-reserva'`;
+    await expect(send()).resolves.toMatchObject({status:"settled"});
+    expect(provider.execute).toHaveBeenCalledTimes(1);
+    await sql`update demo_limits set enabled=false where id='periodos-global'`;
+    await expect(simulatorCommand(scope,{action:"start",spaceId:"periodos-b",requestKey:randomUUID()})).rejects.toMatchObject({code:"policy_required"});
+    const rollback = new Error("Revertir ensayo de migración");
+    const backfill = readFileSync("drizzle/0052_demo_periodos_renovables.sql", "utf8").split("--> statement-breakpoint")
+      .map(s => s.replace(/^--.*$/gm, "").trim()).filter(s => s.startsWith("UPDATE demo_limits"));
+    expect(backfill).toHaveLength(2);
+    await expect(sql.begin(async tx => {
+      await tx`update demo_limits set enabled=true,renewal_period=null where organization_id=${orgPeriodos}`;
+      await tx`update demo_limits set window_end=clock_timestamp()+interval '1 day' where id='periodos-a'`;
+      for (const step of backfill) await tx.unsafe(step);
+      const rows = await tx`select id,enabled,renewal_period,budget_micro_usd::text as budget
+        from demo_limits where organization_id=${orgPeriodos} order by id`;
+      expect(rows).toEqual([
+        {id:"periodos-a",enabled:true,renewal_period:"month",budget:"50"},
+        {id:"periodos-b",enabled:false,renewal_period:null,budget:"50"},
+        {id:"periodos-global",enabled:false,renewal_period:null,budget:"50"},
+      ]);
+      throw rollback;
+    })).rejects.toBe(rollback);
+  });
 
   it("enlaza solo la identidad esperada, fija asistente, aísla duplicados, cambia de demo y restituye con corte", async () => {
     const pizza = await invitacion("pizza");

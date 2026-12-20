@@ -89,7 +89,8 @@ async function asignar(sql: TransactionSql, org: string, cuenta: string, evento:
   const phoneHash = createHmac("sha256", Buffer.from(getEnv().ENCRYPTION_KEY, "base64"))
     .update(JSON.stringify(["demo-phone:v1", org, persona.phone])).digest("hex");
   const [pilotBlock] = await sql`select 1 from demo_pilot_participant where organization_id=${org}
-    and space_id=${link.space_id} and channel='whatsapp' and phone_lookup=${phoneHash} and state='blocked'`;
+    and space_id=${link.space_id} and channel='whatsapp' and phone_lookup=${phoneHash}
+    and (state='blocked' or expires_at<=statement_timestamp())`;
   if (pilotBlock) throw new SimulatorError("authorization_unavailable", 403);
   let [existente] = await sql`select * from demo_authorization where organization_id=${org} and space_id=${link.space_id}
     and channel='whatsapp' and phone_lookup=${phoneHash} and state='active' for update`;
@@ -109,7 +110,7 @@ async function asignar(sql: TransactionSql, org: string, cuenta: string, evento:
     state,evidence_type,evidence_ref,verified_by,verified_at,expires_at)
     values(${randomUUID()},${org},${link.space_id},'whatsapp',${cuenta},'phone',${persona.lookup},${autorizacion},
       'verified',${oferta ? "signed_whatsapp_consent" : "signed_whatsapp_challenge"},${evento.id},${link.actor_user_id},clock_timestamp(),${link.web_expiry})`;
-  const politicas = await sql`select * from demo_limits where organization_id=${org} and (space_id is null or space_id=${link.space_id})
+  const politicas = await sql`select * from demo_limits_effective where organization_id=${org} and (space_id is null or space_id=${link.space_id})
     order by space_id nulls first for update`;
   if (oferta) await sql`update demo_session set state='closed',ended_at=clock_timestamp() where id=${link.web_session_id}`;
   const sesion = await iniciarSesionWhatsApp(sql, org, {
@@ -222,7 +223,7 @@ async function seleccionar(sql: TransactionSql, org: string, cuenta: string, eve
     await encolarAvisoDemo(sql, org, s.id, cuenta, hilo, "ended", evento.message.sentAt);
     return "demo_finished";
   }
-  const politicas = await sql`select * from demo_limits where organization_id=${org} and (space_id is null or space_id=${s.space_id})`;
+  const politicas = await sql`select * from demo_limits_effective where organization_id=${org} and (space_id is null or space_id=${s.space_id})`;
   const snapshot = s.limits_snapshot as Row[];
   const [total] = await sql`select count(*)::int as n,max(wa_timestamp) at time zone 'UTC' as ultimo from message
     where organization_id=${org} and demo_session_id=${s.id} and direction='in'`;
@@ -232,8 +233,9 @@ async function seleccionar(sql: TransactionSql, org: string, cuenta: string, eve
     const [usados] = await sql`select count(*)::int as n from message m join demo_session ds on ds.id=m.demo_session_id
       where m.organization_id=${org} and m.scope_kind='demo' and m.direction='in'
         and (${p.space_id}::text is null or ds.space_id=${p.space_id})
-        and m.created_at>=${p.window_start}::timestamptz and m.created_at<${p.window_end}::timestamptz`;
-    permitido &&= p.enabled && +new Date(p.window_start) <= +ahora && +new Date(p.window_end) > +ahora && usados!.n < p.max_inbound_messages;
+        and (m.created_at at time zone 'UTC')>=${p.period_start}::timestamptz
+        and (m.created_at at time zone 'UTC')<${p.period_end}::timestamptz`;
+    permitido &&= p.operational && usados!.n < p.max_inbound_messages;
   }
   if (canalConversacional() && !permitido && (!total!.ultimo || +new Date(total!.ultimo) <= Date.parse(evento.message.sentAt))) {
     await bloquearRutaWhatsApp(sql, org, link.phone_lookup, s.id, "closed", "inbound_quota");

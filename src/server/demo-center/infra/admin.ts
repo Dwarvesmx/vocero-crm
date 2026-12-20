@@ -18,6 +18,18 @@ const limitsScope = (org: string, id: string) =>
   scoped(demoLimits.organizationId, org, eq(demoLimits.spaceId, id));
 const scope = (org: string, id: string) => scoped(demoSpace.organizationId, org, eq(demoSpace.id, id));
 
+function valoresPolitica(limits: Extract<AdminCommand, {action: "limits"}>["limits"], previous?: typeof demoLimits.$inferSelect) {
+  return {
+    ...limits,
+    renewalPeriod: limits.renewalPeriod ?? previous?.renewalPeriod ?? "month",
+    visitorBudgetMicroUsd: limits.visitorBudgetMicroUsd == null ? limits.visitorBudgetMicroUsd : BigInt(limits.visitorBudgetMicroUsd),
+    budgetMicroUsd: BigInt(limits.budgetMicroUsd),
+    sessionBudgetMicroUsd: limits.sessionBudgetMicroUsd === null ? null : BigInt(limits.sessionBudgetMicroUsd),
+    windowStart: previous?.windowStart ?? new Date(0),
+    windowEnd: previous?.windowEnd ?? new Date(1000),
+  };
+}
+
 export async function listarEspacios(actor: AdminActor) {
   return getDb().select().from(demoSpace)
     .where(scoped(demoSpace.organizationId, actor.organizationId)).orderBy(demoSpace.name);
@@ -38,7 +50,8 @@ export async function consultarEspacio(actor: AdminActor, id: string) {
       createdBy: demoAuthorization.createdBy }).from(demoAuthorization)
       .where(authorizationScope(actor.organizationId, id)).orderBy(desc(demoAuthorization.createdAt)),
     db.select().from(demoLimits).where(limitsScope(actor.organizationId, id)),
-    db.select({ id: demoPilotParticipant.id, suffix: demoPilotParticipant.phoneSuffix, state: demoPilotParticipant.state })
+    db.select({ id: demoPilotParticipant.id, suffix: demoPilotParticipant.phoneSuffix, state: demoPilotParticipant.state,
+      expiresAt: demoPilotParticipant.expiresAt })
       .from(demoPilotParticipant).where(scoped(demoPilotParticipant.organizationId, actor.organizationId, eq(demoPilotParticipant.spaceId, id))),
   ]);
   const policy = limits[0];
@@ -61,6 +74,7 @@ export async function consultarEspacio(actor: AdminActor, id: string) {
   };
   return { space, profiles, audit, authorizations, pilots, operational, limits: policy ? {
     ...policy, budgetMicroUsd: String(policy.budgetMicroUsd),
+    visitorBudgetMicroUsd: policy.visitorBudgetMicroUsd?.toString() ?? null,
     sessionBudgetMicroUsd: policy.sessionBudgetMicroUsd?.toString() ?? null,
   } : null };
 }
@@ -120,6 +134,8 @@ export async function guardarEspacio(actor: AdminActor, command: AdminCommand) {
             eq(demoAuthorization.spaceId, id), eq(demoAuthorization.id, authorization.id)));
         patch = {};
       } else if (command.action === "pilotAllow") {
+        const expiresAt = typeof command.expiresAt === "string" ? new Date(command.expiresAt) : command.expiresAt;
+        if (expiresAt && expiresAt <= new Date()) return { outcome: "conflict" } as const;
         const normalizedPhone = telefonoWhatsApp(command.phone);
         if (!normalizedPhone) return { outcome: "conflict" } as const;
         const phoneLookup = createHmac("sha256", Buffer.from(getEnv().ENCRYPTION_KEY, "base64"))
@@ -128,10 +144,10 @@ export async function guardarEspacio(actor: AdminActor, command: AdminCommand) {
           organizationId, eq(demoPilotParticipant.spaceId, id), eq(demoPilotParticipant.channel, "whatsapp"),
           eq(demoPilotParticipant.phoneLookup, phoneLookup))).for("update");
         targetId = existing?.id ?? randomUUID();
-        if (existing) await tx.update(demoPilotParticipant).set({ state: "allowed", updatedAt: new Date() })
+        if (existing) await tx.update(demoPilotParticipant).set({ state: "allowed", expiresAt, updatedAt: new Date() })
           .where(scoped(demoPilotParticipant.organizationId, organizationId, eq(demoPilotParticipant.spaceId, id), eq(demoPilotParticipant.id, targetId)));
         else await tx.insert(demoPilotParticipant).values({ id: targetId, organizationId, spaceId: id,
-          phoneLookup, phoneSuffix: command.phone.slice(-4), state: "allowed", createdBy: userId });
+          phoneLookup, phoneSuffix: command.phone.slice(-4), state: "allowed", expiresAt, createdBy: userId });
         patch = {};
       } else if (command.action === "pilotBlock") {
         const [current] = await tx.select().from(demoPilotParticipant).where(scoped(demoPilotParticipant.organizationId,
@@ -159,11 +175,7 @@ export async function guardarEspacio(actor: AdminActor, command: AdminCommand) {
         patch = {};
       } else if (command.action === "limits") {
         const [previous] = await tx.select().from(demoLimits).where(limitsScope(organizationId, id));
-        const values = {
-          ...command.limits, budgetMicroUsd: BigInt(command.limits.budgetMicroUsd),
-          sessionBudgetMicroUsd: command.limits.sessionBudgetMicroUsd === null ? null : BigInt(command.limits.sessionBudgetMicroUsd),
-          windowStart: new Date(command.limits.windowStart), windowEnd: new Date(command.limits.windowEnd),
-        };
+        const values = valoresPolitica(command.limits, previous);
         targetId = previous?.id ?? randomUUID();
         if (previous) await tx.update(demoLimits).set({ ...values, version: previous.version + 1 }).where(limitsScope(organizationId, id));
         else await tx.insert(demoLimits).values({ ...values, id: targetId, organizationId, spaceId: id });
@@ -187,7 +199,8 @@ export async function guardarEspacio(actor: AdminActor, command: AdminCommand) {
 const globalScope = (org: string) => scoped(demoLimits.organizationId, org, isNull(demoLimits.spaceId));
 export async function consultarPoliticaGlobal(actor: AdminActor) {
   const [policy] = await getDb().select().from(demoLimits).where(globalScope(actor.organizationId));
-  return policy ? { ...policy, budgetMicroUsd: String(policy.budgetMicroUsd), sessionBudgetMicroUsd: null } : null;
+  return policy ? { ...policy, budgetMicroUsd: String(policy.budgetMicroUsd),
+    visitorBudgetMicroUsd: policy.visitorBudgetMicroUsd?.toString() ?? null, sessionBudgetMicroUsd: null } : null;
 }
 
 export async function consultarExcepciones(actor: AdminActor, spaceId?: string) {
@@ -211,9 +224,7 @@ export async function guardarPoliticaGlobal(actor: AdminActor, command: GlobalCo
       priorVersion = previous?.version ?? 0;
       if (priorVersion !== command.expectedVersion) return { outcome: "conflict" } as const;
       newVersion = priorVersion + 1;
-      const values = { ...command.limits, budgetMicroUsd: BigInt(command.limits.budgetMicroUsd),
-        sessionBudgetMicroUsd: null, version: newVersion, windowStart: new Date(command.limits.windowStart),
-        windowEnd: new Date(command.limits.windowEnd) };
+      const values = { ...valoresPolitica(command.limits, previous), sessionBudgetMicroUsd: null, version: newVersion };
       if (previous) {
         targetId = previous.id;
         await tx.update(demoLimits).set(values).where(globalScope(org));

@@ -32,7 +32,7 @@ export async function generateExternal(org:string,space:string,session:string,ke
   if(op.status!=='reserved'||op.attempted_at)return {op,execute:false,actor:String(s.created_by),messages:[],quote:null};
   const quote=op.evidence?.quote as Quote|undefined;
   if(!quote||quote.model!==op.model||quote.reserve!==String(op.reserved_amount))throw new SimulatorError('quote_unverifiable');
-  const policies=await sql`select id,version from demo_limits where organization_id=${org} and (space_id is null or space_id=${space}) and enabled and window_start<=clock_timestamp() and window_end>clock_timestamp()`;
+  const policies=await sql`select id,version from demo_limits_effective where organization_id=${org} and (space_id is null or space_id=${space}) and operational`;
   const saved=op.evidence?.policies as Array<{id:string;version:number}>|undefined;
   if(policies.length!==2||saved?.length!==2||!saved.every(p=>policies.some(c=>c.id===p.id&&c.version===p.version)))throw new SimulatorError('policy_required');
   const [profile]=await sql`select * from demo_profile_version where organization_id=${org} and space_id=${space} and id=${s.profile_version_id}`;

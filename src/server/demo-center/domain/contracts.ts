@@ -1,10 +1,11 @@
 import { z } from "zod";
 
+const demoPolicy = z.enum(["disabled","automatic","automatic_commercial","supervised"]);
 const name = z.string().trim().min(1).max(120);
 export const spaceInput = z.object({
   name, commercialName: name, sector: name,
   description: z.string().trim().max(2000),
-  visualIdentity: z.object({ color: z.string().regex(/^#[a-f0-9]{6}$/i), demoPolicy: z.enum(["disabled","automatic","automatic_commercial","supervised"]).optional() }).strict(),
+  visualIdentity: z.object({ color: z.string().regex(/^#[a-f0-9]{6}$/i), demoPolicy: demoPolicy.optional() }).strict(),
 }).strict();
 
 const profileInput = z.object({
@@ -51,7 +52,7 @@ export type AdminCommand = z.infer<typeof adminCommand>;
 export type AdminActor = { organizationId: string; userId: string };
 
 export const globalCommand = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("globalLimits"), expectedVersion: z.number().int().min(0), limits: limitsInput }).strict(),
+  z.object({ action: z.literal("globalLimits"), expectedVersion: z.number().int().min(0), limits: limitsInput, conversationalPolicy: demoPolicy.optional() }).strict(),
   z.object({ action: z.literal("budgetException"), spaceId: revision.id.nullable(),
     extraBudgetMicroUsd: money.refine(v => BigInt(v) > 0n), expiresAt: z.string().datetime(),
     reason: z.enum(["demonstration", "operational_review"]) }).strict(),

@@ -12,6 +12,7 @@ export async function generateExternal(org:string,space:string,session:string,ke
   await sql`select id from organization where id=${org} for update`;
   const [s]=await sql`select s.*,a.created_by from demo_session s join demo_authorization a on (a.organization_id,a.space_id,a.id)=(s.organization_id,s.space_id,s.authorization_id)
     join demo_space p on (p.organization_id,p.id)=(s.organization_id,s.space_id)
+    join demo_space_access access on (access.organization_id,access.space_id)=(p.organization_id,p.id)
     join demo_identity_route r on r.organization_id=s.organization_id and r.session_id=s.id and r.mode='demo' and r.generation=s.route_generation
     where s.organization_id=${org} and s.space_id=${space} and s.id=${session} and s.kind='external' and s.state='active'
     and (${canalDemoWhatsApp()} or not exists(select 1 from demo_whatsapp_link l where l.organization_id=s.organization_id and l.external_session_id=s.id))
@@ -20,7 +21,7 @@ export async function generateExternal(org:string,space:string,session:string,ke
       join contact t on (t.organization_id,t.id)=(c.organization_id,c.contact_id)
       where l.organization_id=s.organization_id and l.external_session_id=s.id
       and (t.ai_paused or not c.ai_enabled or c.handoff_at is not null or c.handoff_pending_message_id is not null
-        or (p.visual_identity->>'demoPolicy'='disabled' and exists(
+        or (access.policy='disabled' and exists(
           select 1 from demo_session_event e where (e.organization_id,e.space_id,e.session_id)=(l.organization_id,l.space_id,l.web_session_id)
           and e.type='whatsapp_demo_offered'))))
     and s.expires_at>clock_timestamp() and s.idle_deadline>clock_timestamp() and a.state='active' and p.status='active' and (a.expires_at is null or a.expires_at>clock_timestamp())
@@ -32,9 +33,9 @@ export async function generateExternal(org:string,space:string,session:string,ke
   if(op.status!=='reserved'||op.attempted_at)return {op,execute:false,actor:String(s.created_by),messages:[],quote:null};
   const quote=op.evidence?.quote as Quote|undefined;
   if(!quote||quote.model!==op.model||quote.reserve!==String(op.reserved_amount))throw new SimulatorError('quote_unverifiable');
-  const policies=await sql`select id,version from demo_limits_effective where organization_id=${org} and (space_id is null or space_id=${space}) and operational`;
+  const policies=await sql`select id,version,space_id,operational from demo_limits_effective where organization_id=${org} and (space_id is null or space_id=${space})`;
   const saved=op.evidence?.policies as Array<{id:string;version:number}>|undefined;
-  if(policies.length!==2||saved?.length!==2||!saved.every(p=>policies.some(c=>c.id===p.id&&c.version===p.version)))throw new SimulatorError('policy_required');
+  if(!policies.some(p=>p.space_id==null)||policies.some(p=>!p.operational)||saved?.length!==policies.length||!saved.every(p=>policies.some(c=>c.id===p.id&&c.version===p.version)))throw new SimulatorError('policy_required');
   const [profile]=await sql`select * from demo_profile_version where organization_id=${org} and space_id=${space} and id=${s.profile_version_id}`;
   if(!profile)throw new SimulatorError('profile_missing');
   const history=await sql`select user_text,assistant_text from demo_simulation_turn where organization_id=${org} and space_id=${space} and session_id=${session} order by created_at,id`;

@@ -691,6 +691,37 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
           values(${msg},${org},${conv},${incoming.message.platformMessageId},'in','text','Quiero una demo','delivered',clock_timestamp())`;
         await sql`insert into dispatch(id,organization_id,conversation_id,status,message_ids,not_before,first_message_at,last_message_at)
           values(${dispatch},${org},${conv},'entregado',${JSON.stringify([msg])}::jsonb,clock_timestamp(),clock_timestamp(),clock_timestamp())`;
+        if (suffix === "71") {
+          vi.stubEnv("DEMO_WEB_ENABLED", "true");
+          const webOffer = () => OFRECER(new Request("http://127.0.0.1/api/bot/demo/offer", { method:"POST",
+            headers:{"content-type":"application/json","x-api-key":process.env.BOT_API_KEY!},
+            body:JSON.stringify({contractVersion:1,conversationId:conv,dispatchId:dispatch,sector:spaceId,channel:"web"}) }));
+          const privateCatalog = await (await webOffer()).json();
+          expect(privateCatalog.status).toBe("choose");
+          expect(privateCatalog.options).not.toEqual(expect.arrayContaining([expect.objectContaining({id:spaceId})]));
+          await sql`update demo_space set visual_identity=visual_identity-'demoPolicy' where id=${spaceId}`;
+          await sql`update demo_limits set conversational_policy='automatic_commercial' where id='global'`;
+          await sql`delete from demo_limits where space_id=${spaceId}`; // Espacio ficticio sin personalización.
+          const issued = await (await webOffer()).json();
+          expect(issued).toMatchObject({status:"offered",message:expect.stringContaining("/demos#acceso=")});
+          expect(await (await webOffer()).json()).toEqual(issued);
+          const pending = await sql`select id,invitation_pending,extract(epoch from expires_at-started_at)::int as seconds
+            from demo_session where space_id=${spaceId} and visitor_lookup is not null`;
+          expect(pending).toHaveLength(1);
+          expect(pending[0]).toMatchObject({invitation_pending:true,seconds:86400});
+          const provider: DemoProvider = {
+            quote: async () => ({model:"fixture/model",prompt:"0",completion:"0",context:100000,output:8,reserve:"20"}),
+            execute: vi.fn(async () => ({id:"fixture-web-start",text:"Ficticio",cost:"0.000005",usage:null,model:"fixture/model"})),
+            reconcile: async () => ({cost:"0.000005",usage:null}),
+          };
+          const send = () => realDemoSend(actor,{spaceId,sessionId:String(pending[0]!.id),requestKey:"web-first-turn",text:"Hola"},provider,false,false,true);
+          await Promise.all([send(),send()]);
+          expect(provider.execute).toHaveBeenCalledTimes(1);
+          const [opened] = await sql`select invitation_pending,extract(epoch from expires_at-started_at)::int as seconds from demo_session where id=${pending[0]!.id}`;
+          expect(opened).toMatchObject({invitation_pending:false,seconds:900});
+          await sql`update demo_space set visual_identity=jsonb_set(visual_identity,'{demoPolicy}','"automatic"') where id=${spaceId}`;
+          await sql`update demo_limits set conversational_policy=null where id='global'`;
+        }
         if (suffix === "72") {
           vi.stubEnv("DEMO_CONVERSATIONAL_SINGLE_PARTICIPANT", "true");
           const denied=await OFRECER(new Request("http://127.0.0.1:55535/api/bot/demo/offer",{method:"POST",

@@ -51,7 +51,7 @@ async function permisoConversacional(sql: TransactionSql, org: string, space: st
   return { automatic, authorizationId: access.authorization_id as string | null };
 }
 
-export async function ofrecerDemoWhatsApp(org: string, conversation: string, dispatch: string, sector?: string) {
+export async function ofrecerDemoWhatsApp(org: string, conversation: string, dispatch: string, sector?: string, webOrigin?: string) {
   if (!canalConversacional()) throw new SimulatorError("demo_disabled", 503);
   await configuredDemoProvider(org);
   return getSql().begin(async sql => {
@@ -79,17 +79,17 @@ export async function ofrecerDemoWhatsApp(org: string, conversation: string, dis
     const lookup = externalIdentityLookup(org, account, "phone", phone);
     const [route] = await sql`select mode from demo_identity_route where organization_id=${org} and channel='whatsapp' and identity_lookup=${lookup}`;
     if (route && route.mode !== "commercial") throw new SimulatorError("thread_unavailable");
-    const available = await sql`select p.id,p.name,p.commercial_name,p.sector,p.visual_identity,v.name as assistant,v.created_by
+    const available = await sql`select p.id,p.name,p.commercial_name,p.sector,a.policy,v.name as assistant,v.created_by
       from demo_space p join demo_profile_version v on (v.organization_id,v.space_id,v.id)=(p.organization_id,p.id,p.current_profile_version_id)
       join member u on u.organization_id=p.organization_id and u.user_id=v.created_by and u.role in ('owner','admin')
-      where p.organization_id=${org} and p.status='active' and coalesce(p.visual_identity->>'demoPolicy','supervised') <> 'disabled'
-      and 2=(select count(*) from demo_limits_effective l where l.organization_id=p.organization_id
-        and (l.space_id is null or l.space_id=p.id) and l.operational) order by p.name`;
+      join demo_space_access a on (a.organization_id,a.space_id)=(p.organization_id,p.id)
+      where p.organization_id=${org} and p.status='active' and a.policy <> 'disabled' and a.ready
+      and (${!webOrigin} or (a.policy='automatic_commercial' and ${process.env.DEMO_CONVERSATIONAL_SINGLE_PARTICIPANT !== "true"})) order by p.name`;
     const phoneHash = createHmac("sha256", Buffer.from(getEnv().ENCRYPTION_KEY, "base64"))
       .update(JSON.stringify(["demo-phone:v1", org, phone])).digest("hex");
     const eligible = [];
     for (const space of available) {
-      const permission = await permisoConversacional(sql, org, String(space.id), phoneHash, space.visual_identity?.demoPolicy);
+      const permission = await permisoConversacional(sql, org, String(space.id), phoneHash, space.policy);
       if (permission) eligible.push({ space, permission });
     }
     const matches = sector ? eligible.filter(({space}) => String(space.id) === sector ||
@@ -106,8 +106,27 @@ export async function ofrecerDemoWhatsApp(org: string, conversation: string, dis
 
     const caps = await sql`select * from demo_limits_effective
       where organization_id=${org} and (space_id is null or space_id=${p.id}) and operational for update`;
-    if (caps.length !== 2) throw new SimulatorError("policy_required");
+    if (!caps.some(p => p.space_id == null)) throw new SimulatorError("policy_required");
     await comprobarSesionesVisitante(sql, org, phoneHash, caps);
+
+    if (webOrigin) {
+      const identityScope = hashCodigo(JSON.stringify([account,thread,conversation])).slice(0,32);
+      const keyPrefix = "web-offer:" + identityScope + ":";
+      const dispatchKey = keyPrefix + hashCodigo(dispatch);
+      const [issued] = await sql`select request_key from demo_session
+        where organization_id=${org} and space_id=${p.id} and kind='web' and visitor_lookup=${phoneHash}
+          and starts_with(request_key,${keyPrefix}) and (request_key=${dispatchKey}
+            or (state='active' and least(expires_at,idle_deadline)>clock_timestamp()))
+        order by started_at desc limit 1`;
+      const requestKey = String(issued?.request_key ?? dispatchKey);
+      const token = createHmac("sha256", Buffer.from(getEnv().ENCRYPTION_KEY, "base64"))
+        .update(JSON.stringify(["demo-web-invite:v1",org,p.id,account,thread,phoneHash,requestKey])).digest("base64url");
+      if (!issued) await simulatorCommand({ organizationId: org, userId: String(p.created_by) },
+        { action: "start", spaceId: String(p.id), requestKey }, { tokenHash: hashCodigo(token), visitorLookup: phoneHash }, sql);
+      const url = new URL("/demos", webOrigin);
+      url.hash = "acceso=" + token;
+      return { status: "offered", message: `Puedes probar ${p.commercial_name} en esta invitación privada:\n${url.href}\nLa sesión empieza cuando envíes tu primer mensaje.` };
+    }
 
     const [prior] = await sql`select e.metadata,l.space_id from demo_whatsapp_link l join demo_session_event e
       on (e.organization_id,e.space_id,e.session_id)=(l.organization_id,l.space_id,l.web_session_id)
@@ -121,7 +140,7 @@ export async function ofrecerDemoWhatsApp(org: string, conversation: string, dis
     }
     const { id } = await simulatorCommand({ organizationId: org, userId: String(p.created_by) },
       { action: "start", spaceId: String(p.id), requestKey: "wa-offer:" + dispatch },
-      { tokenHash: hashCodigo(randomBytes(32).toString("base64url")) }, sql);
+      { tokenHash: hashCodigo(randomBytes(32).toString("base64url")), offerOnly: true }, sql);
     const [session] = await sql`update demo_session set idle_deadline=least(idle_deadline,clock_timestamp()+interval '5 minutes') where organization_id=${org} and id=${id} returning limits_snapshot`;
     const limits = session!.limits_snapshot as { max_duration_seconds: number; max_inbound_messages: number }[];
     const seconds = Math.min(...limits.map(l => Number(l.max_duration_seconds)));
@@ -150,14 +169,14 @@ export async function ofertaAceptada(sql: TransactionSql, org: string, account: 
     and l.external_session_id is null and l.expires_at>clock_timestamp() and e.type='whatsapp_demo_offered'
     and e.metadata->>'thread'=${event.conversation.id} order by l.created_at desc limit 1`;
   if (!offer || (offer.metadata.alias && alias && offer.metadata.alias !== alias)) return null;
-  const [currentSpace] = await sql`select visual_identity from demo_space where organization_id=${org}
-    and id=${offer.space_id} and status='active' for update`;
-  if (!currentSpace || currentSpace.visual_identity?.demoPolicy === "disabled") return null;
+  const [currentSpace] = await sql`select a.policy from demo_space p join demo_space_access a on (a.organization_id,a.space_id)=(p.organization_id,p.id)
+    where p.organization_id=${org} and p.id=${offer.space_id} and p.status='active' and a.ready for update of p`;
+  if (!currentSpace || currentSpace.policy === "disabled") return null;
   const phone = telefonoWhatsApp(event.message.sender?.phoneNumber);
   if (!phone) return null;
   const phoneHash = createHmac("sha256", Buffer.from(getEnv().ENCRYPTION_KEY, "base64"))
     .update(JSON.stringify(["demo-phone:v1", org, phone])).digest("hex");
-  const permission = await permisoConversacional(sql, org, String(offer.space_id), phoneHash, currentSpace.visual_identity?.demoPolicy);
+  const permission = await permisoConversacional(sql, org, String(offer.space_id), phoneHash, currentSpace.policy);
   if (!permission || permission.automatic !== (offer.metadata.authorizationOrigin === "automatic_policy") ||
       (!permission.automatic && permission.authorizationId !== offer.metadata.authorizationId)) return null;
   const [sent] = await sql`select j.updated_at at time zone 'UTC' as sent_at from zernio_whatsapp_outbox j

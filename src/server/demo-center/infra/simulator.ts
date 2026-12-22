@@ -1,3 +1,4 @@
+import type { Row, TransactionSql } from "postgres";
 import { randomUUID } from "node:crypto";
 import { getSql } from "@/lib/db";
 import type { AdminActor } from "../domain/contracts";
@@ -39,7 +40,21 @@ export async function simulatorRead(actor: AdminActor, spaceId: string, sessionI
   return { session, turns, operations, budgets };
 }
 
-export async function simulatorCommand(actor: AdminActor, command: SimulatorCommand, web?: { tokenHash?: string }, transaction?: import("postgres").TransactionSql) {
+export async function comprobarCupoSesion(sql: TransactionSql, org: string, policy: Row) {
+  const scope = policy.space_id;
+  const [counts] = await sql`select
+    count(*) filter(where state='active' and expires_at>clock_timestamp() and idle_deadline>clock_timestamp())::int as active,
+    count(*) filter(where started_at>=${policy.period_start} and started_at<${policy.period_end})::int as started
+    from demo_session where organization_id=${org} and (${scope}::text is null or space_id=${scope})
+    and not invitation_pending
+    and not exists(select 1 from demo_session_event e where e.organization_id=demo_session.organization_id
+      and e.session_id=demo_session.id and e.type='whatsapp_demo_offered')`;
+  if (counts!.active >= policy.max_concurrent_sessions || counts!.started >= policy.max_sessions_started) {
+    throw new SimulatorError("quota_exceeded", 429);
+  }
+}
+
+export async function simulatorCommand(actor: AdminActor, command: SimulatorCommand, web?: { tokenHash: string; offerOnly?: boolean; visitorLookup?: string }, transaction?: import("postgres").TransactionSql) {
   if (web && (command.action === "send" || (command.action === "start" && !web.tokenHash))) {
     throw new SimulatorError("invalid", 422);
   }
@@ -92,19 +107,13 @@ export async function simulatorCommand(actor: AdminActor, command: SimulatorComm
     }
     const policies = await sql`select * from demo_limits_effective where organization_id=${org}
       and (space_id is null or space_id=${command.spaceId}) order by space_id nulls first for update`;
-    if (policies.length !== 2) throw new SimulatorError("policy_required");
+    if (!policies.some(p => p.space_id == null)) throw new SimulatorError("policy_required");
     const fields = ["max_duration_seconds","max_idle_seconds","max_concurrent_sessions","max_sessions_started","max_inbound_messages","max_assistant_responses","max_provider_calls"];
     for (const policy of policies) {
       if (!policy.operational ||
           fields.some(field => Number(policy[field]) <= 0)) throw new SimulatorError("policy_required");
       const scope = policy.space_id;
-      const [counts] = await sql`select
-        count(*) filter(where state='active' and expires_at>clock_timestamp() and idle_deadline>clock_timestamp())::int as active,
-        count(*) filter(where not exists(select 1 from demo_session_event e where e.organization_id=demo_session.organization_id and e.session_id=demo_session.id and e.type='whatsapp_demo_offered') and started_at>=${new Date(policy.period_start).toISOString()} and started_at<${new Date(policy.period_end).toISOString()})::int as started
-        from demo_session where organization_id=${org} and (${scope}::text is null or space_id=${scope})`;
-      if (command.action === "start" && (counts!.active >= policy.max_concurrent_sessions || counts!.started >= policy.max_sessions_started)) {
-        throw new SimulatorError("quota_exceeded", 429);
-      }
+      if (command.action === "start" && !web) await comprobarCupoSesion(sql, org, policy);
       if (command.action === "send") {
         const [counts] = await sql`select count(*)::int as n from demo_simulation_turn
           where organization_id=${org} and (${scope}::text is null or space_id=${scope})
@@ -121,12 +130,12 @@ export async function simulatorCommand(actor: AdminActor, command: SimulatorComm
         throw new SimulatorError("session_budget_required");
       }
       const id = randomUUID();
-      const duration = Math.min(...policies.map(p => Number(p.max_duration_seconds)));
-      const idle = Math.min(...policies.map(p => Number(p.max_idle_seconds)));
+      const duration = web ? (web.offerOnly ? 300 : 86400) : Math.min(...policies.map(p => Number(p.max_duration_seconds)));
+      const idle = web ? duration : Math.min(...policies.map(p => Number(p.max_idle_seconds)));
       const snapshot = sql.typed(JSON.stringify(Array.from(policies)), 25);
-      await sql`insert into demo_session(id,organization_id,space_id,kind,actor_user_id,request_key,web_token_hash,profile_version_id,
+      await sql`insert into demo_session(id,organization_id,space_id,kind,actor_user_id,request_key,web_token_hash,invitation_pending,visitor_lookup,profile_version_id,
         route_generation,state,started_at,expires_at,last_activity_at,idle_deadline,limits_snapshot)
-        values(${id},${org},${command.spaceId},${kind},${actor.userId},${command.requestKey},${web?.tokenHash ?? null},${space.current_profile_version_id},
+        values(${id},${org},${command.spaceId},${kind},${actor.userId},${command.requestKey},${web?.tokenHash ?? null},${!!web},${web?.visitorLookup ?? null},${space.current_profile_version_id},
         ${space.generation},'active',clock_timestamp(),clock_timestamp()+${duration}*interval '1 second',clock_timestamp(),clock_timestamp()+${idle}*interval '1 second',${snapshot}::jsonb)`;
       await audit(web ? "web_demo_invited" : "simulation_started", id);
       return { id };

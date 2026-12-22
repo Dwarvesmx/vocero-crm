@@ -36,7 +36,7 @@ async function asignar(sql: TransactionSql, org: string, cuenta: string, evento:
   if (!canalDemoWhatsApp() || !permiteDespachoWhatsAppZernio(evento) || !persona.phone || !persona.lookup || !challengeHash) return;
   await sql`select id from organization where id=${org} for update`;
   const hilo = evento.conversation.id;
-  const [link] = await sql`select l.*,s.actor_user_id,s.expires_at as web_expiry,s.profile_version_id,p.current_profile_version_id
+  const [link] = await sql`select l.*,s.actor_user_id,s.profile_version_id,p.current_profile_version_id
     from demo_whatsapp_link l join demo_session s on (s.organization_id,s.space_id,s.id)=(l.organization_id,l.space_id,l.web_session_id)
     join demo_space p on (p.organization_id,p.id)=(l.organization_id,l.space_id)
     where l.organization_id=${org} and l.account_ref=${cuenta} and l.challenge_hash=${challengeHash}
@@ -100,18 +100,23 @@ async function asignar(sql: TransactionSql, org: string, cuenta: string, evento:
     await sql`update demo_authorization set state='revoked',version=version+1 where organization_id=${org} and id=${existente.id}`;
     existente = undefined;
   }
+  const politicas = await sql`select * from demo_limits_effective where organization_id=${org} and (space_id is null or space_id=${link.space_id})
+    order by space_id nulls first for update`;
+  if (!politicas.some(p => p.space_id == null) || politicas.some(p => !p.operational || p.max_duration_seconds <= 0)) {
+    throw new SimulatorError("policy_required");
+  }
+  const duration = Math.min(...politicas.map(p => Number(p.max_duration_seconds)));
+  const bindingExpiry = new Date(+ahora + duration * 1000).toISOString();
   const autorizacion = String(existente?.id ?? randomUUID());
   if (!existente) await sql`insert into demo_authorization(id,organization_id,space_id,canonical_phone,phone_lookup,phone_suffix,created_by,expires_at)
     values(${autorizacion},${org},${link.space_id},${sql.typed(JSON.stringify(encryptSecret(persona.phone)),25)}::jsonb,${phoneHash},
-      ${persona.phone.slice(-4)},${link.actor_user_id},${link.web_expiry})`;
+      ${persona.phone.slice(-4)},${link.actor_user_id},${bindingExpiry})`;
   await sql`update demo_identity_binding set state='revoked',version=version+1 where organization_id=${org}
     and channel='whatsapp' and account_ref=${cuenta} and identity_lookup=${persona.lookup} and state='verified'`;
   await sql`insert into demo_identity_binding(id,organization_id,space_id,channel,account_ref,identity_kind,identity_lookup,authorization_id,
     state,evidence_type,evidence_ref,verified_by,verified_at,expires_at)
     values(${randomUUID()},${org},${link.space_id},'whatsapp',${cuenta},'phone',${persona.lookup},${autorizacion},
-      'verified',${oferta ? "signed_whatsapp_consent" : "signed_whatsapp_challenge"},${evento.id},${link.actor_user_id},clock_timestamp(),${link.web_expiry})`;
-  const politicas = await sql`select * from demo_limits_effective where organization_id=${org} and (space_id is null or space_id=${link.space_id})
-    order by space_id nulls first for update`;
+      'verified',${oferta ? "signed_whatsapp_consent" : "signed_whatsapp_challenge"},${evento.id},${link.actor_user_id},clock_timestamp(),${bindingExpiry})`;
   if (oferta) await sql`update demo_session set state='closed',ended_at=clock_timestamp() where id=${link.web_session_id}`;
   const sesion = await iniciarSesionWhatsApp(sql, org, {
     contractVersion: 1, organizationId: org, conversationId: conv.id, accountRef: cuenta,
@@ -188,7 +193,7 @@ async function seleccionar(sql: TransactionSql, org: string, cuenta: string, eve
   const [s] = await sql`select s.*,l.linked_at,b.expires_at as binding_expiry,a.expires_at as auth_expiry,
     a.state as auth_state,p.status as space_state,
     c.ai_enabled and not t.ai_paused and c.handoff_at is null and c.handoff_pending_message_id is null as ai_available,
-    not (coalesce(p.visual_identity->>'demoPolicy','supervised')='disabled' and exists(
+    not (access.policy='disabled' and exists(
       select 1 from demo_session_event e where e.organization_id=s.organization_id
         and e.space_id=s.space_id and e.session_id=l.web_session_id and e.type='whatsapp_demo_offered'
     )) as policy_available
@@ -196,6 +201,7 @@ async function seleccionar(sql: TransactionSql, org: string, cuenta: string, eve
     join demo_authorization a on (a.organization_id,a.space_id,a.id)=(s.organization_id,s.space_id,s.authorization_id)
     join demo_identity_binding b on (b.organization_id,b.space_id,b.authorization_id)=(s.organization_id,s.space_id,a.id)
     join demo_space p on (p.organization_id,p.id)=(s.organization_id,s.space_id)
+    join demo_space_access access on (access.organization_id,access.space_id)=(p.organization_id,p.id)
     join conversation c on (c.organization_id,c.id)=(s.organization_id,s.conversation_id)
     join contact t on (t.organization_id,t.id)=(c.organization_id,c.contact_id)
     where s.organization_id=${org} and s.id=${r.session_id} and s.conversation_id=${link.conversation_id}
@@ -227,7 +233,7 @@ async function seleccionar(sql: TransactionSql, org: string, cuenta: string, eve
   const snapshot = s.limits_snapshot as Row[];
   const [total] = await sql`select count(*)::int as n,max(wa_timestamp) at time zone 'UTC' as ultimo from message
     where organization_id=${org} and demo_session_id=${s.id} and direction='in'`;
-  let permitido = politicas.length === 2 && snapshot.every(p => total!.n < p.max_inbound_messages) &&
+  let permitido = politicas.some(p => p.space_id == null) && snapshot.every(p => total!.n < p.max_inbound_messages) &&
     (!total!.ultimo || +new Date(total!.ultimo) <= Date.parse(evento.message.sentAt));
   for (const p of politicas) {
     const [usados] = await sql`select count(*)::int as n from message m join demo_session ds on ds.id=m.demo_session_id
@@ -253,6 +259,7 @@ export async function resolverIngresoComercialWhatsApp(org: string, cuenta: stri
   const rows = await getSql()`select l.account_ref,l.thread_ref,l.phone_lookup,l.bsuid_lookup,t.wa_identity,
     r.mode,r.blocked_since,clock_timestamp() as now from demo_whatsapp_link l
     join demo_session s on (s.organization_id,s.id)=(l.organization_id,l.external_session_id)
+    join demo_space_access access on (access.organization_id,access.space_id)=(p.organization_id,p.id)
     join conversation c on (c.organization_id,c.id)=(s.organization_id,s.conversation_id)
     join contact t on (t.organization_id,t.id)=(c.organization_id,c.contact_id)
     left join demo_identity_route r on r.organization_id=l.organization_id and r.channel='whatsapp' and r.identity_lookup=l.phone_lookup

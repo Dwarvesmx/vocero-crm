@@ -200,7 +200,7 @@ const globalScope = (org: string) => scoped(demoLimits.organizationId, org, isNu
 export async function consultarPoliticaGlobal(actor: AdminActor) {
   const [policy] = await getDb().select().from(demoLimits).where(globalScope(actor.organizationId));
   return policy ? { ...policy, budgetMicroUsd: String(policy.budgetMicroUsd),
-    visitorBudgetMicroUsd: policy.visitorBudgetMicroUsd?.toString() ?? null, sessionBudgetMicroUsd: null } : null;
+    visitorBudgetMicroUsd: policy.visitorBudgetMicroUsd?.toString() ?? null, sessionBudgetMicroUsd: policy.sessionBudgetMicroUsd?.toString() ?? null } : null;
 }
 
 export async function consultarExcepciones(actor: AdminActor, spaceId?: string) {
@@ -224,7 +224,7 @@ export async function guardarPoliticaGlobal(actor: AdminActor, command: GlobalCo
       priorVersion = previous?.version ?? 0;
       if (priorVersion !== command.expectedVersion) return { outcome: "conflict" } as const;
       newVersion = priorVersion + 1;
-      const values = { ...valoresPolitica(command.limits, previous), sessionBudgetMicroUsd: null, version: newVersion };
+      const values = { ...valoresPolitica(command.limits, previous), conversationalPolicy: command.conversationalPolicy ?? previous?.conversationalPolicy ?? null, version: newVersion };
       if (previous) {
         targetId = previous.id;
         await tx.update(demoLimits).set(values).where(globalScope(org));

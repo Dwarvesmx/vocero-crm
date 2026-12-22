@@ -5,7 +5,8 @@ import { resolveAiProvider } from "@/lib/ai/provider";
 import type { AdminActor } from "../domain/contracts";
 import { buildSimulatorMessages } from "../domain/simulator";
 import { demoKnowledge } from "./knowledge";
-import { SimulatorError } from "./simulator";
+import { comprobarCupoSesion, SimulatorError } from "./simulator";
+import { comprobarSesionesVisitante } from "./visitor-limits";
 import { dollars, microCeil, openRouterProvider, type DemoProvider } from "./openrouter";
 
 type Send = {spaceId:string;sessionId:string;requestKey:string;text:string};
@@ -63,8 +64,30 @@ export async function realDemoSend(actor:AdminActor, command:Send, provider:Demo
     if(breach)throw new SimulatorError("cost_breach_review_required");
     const policies=await sql`select * from demo_limits_effective where organization_id=${org} and (space_id is null or space_id=${space.id})
       order by space_id nulls first for update`;
-    if(policies.length!==2)throw new SimulatorError("policy_required");
-    const snapshot=session.limits_snapshot as Array<Record<string,unknown>>;
+    if(!policies.some(p=>p.space_id==null))throw new SimulatorError("policy_required");
+    if (web && session.visitor_lookup) {
+        const [access]=await sql`select policy,ready from demo_space_access where organization_id=${org} and space_id=${space.id}`;
+        if (!access?.ready || access.policy !== "automatic_commercial") throw new SimulatorError("authorization_unavailable",403);
+        const [blocked]=await sql`select 1 from demo_pilot_participant where organization_id=${org} and space_id=${space.id}
+          and channel='whatsapp' and phone_lookup=${session.visitor_lookup} and (state='blocked' or expires_at<=statement_timestamp())`;
+        if (blocked) throw new SimulatorError("authorization_unavailable",403);
+    }
+    if (web && session.invitation_pending) {
+      if (session.profile_version_id !== space.current_profile_version_id) throw new SimulatorError("profile_changed");
+      if (session.visitor_lookup) await comprobarSesionesVisitante(sql,org,session.visitor_lookup,policies);
+      for (const policy of policies) {
+        if (!policy.operational || policy.max_duration_seconds <= 0 || policy.max_idle_seconds <= 0) throw new SimulatorError("policy_required");
+        await comprobarCupoSesion(sql,org,policy);
+      }
+      const duration=Math.min(...policies.map(p=>Number(p.max_duration_seconds)));
+      const idle=Math.min(...policies.map(p=>Number(p.max_idle_seconds)));
+      await sql`update demo_session set invitation_pending=false,started_at=clock_timestamp(),last_activity_at=clock_timestamp(),
+        expires_at=clock_timestamp()+${duration}*interval '1 second',idle_deadline=clock_timestamp()+${idle}*interval '1 second',
+        limits_snapshot=${sql.typed(JSON.stringify(policies),25)}::jsonb where organization_id=${org} and id=${session.id}`;
+      await sql`insert into demo_session_event(id,organization_id,space_id,session_id,type,actor,reason_code)
+        values(${randomUUID()},${org},${space.id},${session.id},'web_demo_started','prospect_invitation','first_message')`;
+    }
+    const snapshot=web && session.invitation_pending ? policies : session.limits_snapshot as Array<Record<string,unknown>>;
     const [usedSession]=await sql`select coalesce(sum(case when status='settled' then actual_amount else greatest(reserved_amount,coalesce(actual_amount,0)) end),0)::text as total
       from demo_usage_operation where session_id=${session.id} and status<>'released'`;
     const sessionCaps=snapshot.map(p=>p.session_budget_micro_usd).filter(v=>v!=null).map(v=>BigInt(String(v)));
@@ -81,15 +104,15 @@ export async function realDemoSend(actor:AdminActor, command:Send, provider:Demo
       const [exception]=await sql`select coalesce(sum(extra_budget_micro_usd),0)::text as extra from demo_limit_exception
         where organization_id=${org} and space_id is not distinct from ${scope}::text and expires_at>clock_timestamp()`;
       if(BigInt(p.budget_micro_usd)<=0n||BigInt(usage!.total)+reserved>BigInt(p.budget_micro_usd)+BigInt(exception!.extra))throw new SimulatorError("budget_exceeded",429);
-      if (external && p.visitor_budget_micro_usd != null) {
+      if ((external || session.visitor_lookup) && p.visitor_budget_micro_usd != null) {
         const [visitor] = await sql`select coalesce(sum(case when o.status='settled' then o.actual_amount
             else greatest(o.reserved_amount,coalesce(o.actual_amount,0)) end),0)::text as total
           from demo_usage_operation o
           join demo_session s on (s.organization_id,s.space_id,s.id)=(o.organization_id,o.space_id,o.session_id)
-          join demo_authorization a on (a.organization_id,a.space_id,a.id)=(s.organization_id,s.space_id,s.authorization_id)
-          join demo_authorization current_visitor on current_visitor.organization_id=a.organization_id
-            and current_visitor.id=${session.authorization_id} and current_visitor.phone_lookup=a.phone_lookup
-          where o.organization_id=${org} and (${scope}::text is null or o.space_id=${scope})
+          left join demo_authorization a on (a.organization_id,a.space_id,a.id)=(s.organization_id,s.space_id,s.authorization_id)
+          where coalesce(a.phone_lookup,s.visitor_lookup)=coalesce(${session.visitor_lookup}::text,
+            (select phone_lookup from demo_authorization where organization_id=${org} and id=${session.authorization_id}))
+            and o.organization_id=${org} and (${scope}::text is null or o.space_id=${scope})
             and (o.status in ('reserved','uncertain') or (o.status='settled' and coalesce(o.attempted_at,o.created_at)>=${p.visitor_period_start}))`;
         if (BigInt(visitor!.total)+reserved>BigInt(p.visitor_budget_micro_usd)) throw new SimulatorError("budget_exceeded",429);
       }
@@ -123,12 +146,17 @@ export async function realDemoSend(actor:AdminActor, command:Send, provider:Demo
     const [s]=await sql`select s.id from demo_session s join demo_space p on p.id=s.space_id
       where s.id=${command.sessionId} and s.organization_id=${org} and s.actor_user_id=${actor.userId} and s.kind=${kind}
       and s.state='active' and p.status='active' and s.expires_at>clock_timestamp() and s.idle_deadline>clock_timestamp()
+      and (s.visitor_lookup is null or exists(select 1 from demo_space_access a where (a.organization_id,a.space_id)=(s.organization_id,s.space_id)
+        and a.ready and a.policy='automatic_commercial'
+        and not exists(select 1 from demo_pilot_participant participant where participant.organization_id=s.organization_id
+          and participant.space_id=s.space_id and participant.channel='whatsapp' and participant.phone_lookup=s.visitor_lookup
+          and (participant.state='blocked' or participant.expires_at<=statement_timestamp()))))
       for update of p,s`;
     const [op]=await sql`select evidence from demo_usage_operation where id=${prepared.id}`;
     const saved=op?.evidence?.policies as Array<{id:string;version:number}> | undefined;
     const current=await sql`select id,version from demo_limits_effective where organization_id=${org}
       and (space_id is null or space_id=${command.spaceId}) and operational`;
-    const samePolicies=saved?.length===2 && saved.every(p=>current.some(c=>c.id===p.id && c.version===p.version));
+    const samePolicies=saved?.length && current.length===saved.length && saved.every(p=>current.some(c=>c.id===p.id && c.version===p.version));
     if(!s || !samePolicies || (web && process.env.DEMO_WEB_ENABLED !== "true")){await sql`update demo_usage_operation set status='released' where id=${prepared.id} and status='reserved'`;return false;}
     const rows=await sql`update demo_usage_operation set status='uncertain',attempted_at=clock_timestamp()
       where id=${prepared.id} and status='reserved' returning id`;

@@ -1695,6 +1695,7 @@ export const demoLimits = pgTable("demo_limits", {
   windowStart: demoTime("window_start").notNull(), windowEnd: demoTime("window_end").notNull(),
   renewalPeriod: text("renewal_period"),
   visitorPeriod: text("visitor_period"),
+  conversationalPolicy: text("conversational_policy"),
   visitorMaxSessions: integer("visitor_max_sessions"),
   visitorBudgetMicroUsd: bigint("visitor_budget_micro_usd", { mode: "bigint" }),
 }, t => [
@@ -1729,6 +1730,8 @@ export const demoSession = pgTable("demo_session", {
   actorUserId: text("actor_user_id").references(() => user.id),
   requestKey: text("request_key"),
   webTokenHash: text("web_token_hash"),
+  invitationPending: boolean("invitation_pending").notNull().default(false),
+  visitorLookup: text("visitor_lookup"),
   authorizationId: text("authorization_id"), conversationId: text("conversation_id"),
   profileVersionId: text("profile_version_id").notNull(), routeGeneration: integer("route_generation").notNull(),
   state: text("state").notNull(), startedAt: demoTime("started_at").notNull(),

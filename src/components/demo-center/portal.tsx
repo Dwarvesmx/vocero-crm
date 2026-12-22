@@ -34,7 +34,7 @@ type Demo = {
   assistant: string;
   greeting: string;
   state: string;
-  deadline: string;
+  deadline: string; invitationPending?: boolean;
   operation?: string;
   whatsapp?: { state: string; expiresAt?: string };
   turns: { id: string; question: string; answer: string }[];
@@ -53,7 +53,7 @@ const errores: Record<string, string> = {
   whatsapp_unavailable: "WhatsApp no está disponible para esta demo.",
 };
 const boton = "rounded-xl bg-teal-800 px-4 py-2.5 font-semibold text-white hover:bg-teal-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-800 disabled:opacity-50";
-const secundario = "rounded-xl border border-slate-300 bg-white px-4 py-2.5 font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50";
+const secundario = "rounded-xl border border-border bg-card px-4 py-2.5 font-semibold text-foreground hover:bg-muted disabled:opacity-50";
 
 async function api<T = Demo>(token: string, body?: object): Promise<T> {
   const res = await fetch("/api/demo/web", {
@@ -120,11 +120,11 @@ export function PortalDemo({ contacto, catalogo }: { contacto: string | null; ca
   }
 
   const activa = demos.find(d => d.token === seleccion);
-  return <main className="min-h-screen bg-[#f3f5ee] px-4 py-6 text-slate-900 sm:px-8 sm:py-10">
+  return <main className="min-h-screen bg-background px-4 py-6 text-foreground sm:px-8 sm:py-10">
     <div className="mx-auto max-w-5xl">
-      <header className="mb-8 flex flex-wrap items-center justify-between gap-3 border-b border-slate-300 pb-5">
-        <span className="font-bold tracking-wide">ModoNext <span className="ml-2 font-normal text-slate-600">/ Vocero</span></span>
-        {contacto && <a className="font-semibold text-teal-900 underline underline-offset-4" href={contacto} rel="noreferrer">Hablar con ModoNext</a>}
+      <header className="mb-8 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-5">
+        <span className="font-bold tracking-wide">ModoNext <span className="ml-2 font-normal text-muted-foreground">/ Vocero</span></span>
+        {contacto && <a className="font-semibold text-foreground underline underline-offset-4" href={contacto} rel="noreferrer">Hablar con ModoNext</a>}
       </header>
       <section className="rounded-3xl bg-[#163632] p-6 text-white sm:p-10">
         <p className="text-sm font-bold uppercase tracking-widest text-teal-100">Demo Center</p>
@@ -134,7 +134,7 @@ export function PortalDemo({ contacto, catalogo }: { contacto: string | null; ca
       {catalogo && <section className="mt-7" aria-labelledby="whatsapp-demos">
         <h2 id="whatsapp-demos" className="text-xl font-bold">Demostraciones por WhatsApp</h2>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          {catalogo.demos.map(demo => <article key={demo.name} className="space-y-3 rounded-2xl border border-slate-300 bg-white p-4">
+          {catalogo.demos.map(demo => <article key={demo.name} className="space-y-3 rounded-2xl border border-border bg-card p-4">
             <h3 className="text-lg font-semibold">{demo.name} · {demo.assistant}</h3>
             <AccesoWhatsApp demo={demo.name} url={`https://wa.me/${catalogo.number}?text=${encodeURIComponent("Quiero una demo de " + demo.name)}`} />
           </article>)}
@@ -142,19 +142,19 @@ export function PortalDemo({ contacto, catalogo }: { contacto: string | null; ca
       </section>}
       <section className="mt-7" aria-labelledby="disponibles">
         <h2 id="disponibles" className="text-xl font-bold">Chat web e invitaciones privadas</h2>
-        {error && <p role="alert" className="mt-2 text-red-800">{error}</p>}
+        {error && <p role="alert" className="mt-2 text-destructive">{error}</p>}
         {cargando && <p role="status" className="mt-2">Comprobando acceso…</p>}
         {demos.length > 0 && <ul className="mt-3 grid gap-3 sm:grid-cols-2">
           {demos.map(({ token, data }) => <li key={token}>
             <button type="button" aria-pressed={seleccion === token}
-              className="w-full rounded-2xl border border-slate-300 bg-white p-4 text-left hover:border-teal-800 aria-pressed:border-2 aria-pressed:border-teal-800"
+              className="w-full rounded-2xl border border-border bg-card p-4 text-left hover:border-teal-800 aria-pressed:border-2 aria-pressed:border-teal-800"
               onClick={() => {
                 setSeleccion(token);
                 void api(token).then(nueva => setDemos(actual => actual.map(d => d.token === token ? { ...d, data: nueva } : d)))
                   .catch(e => setError(e.message));
               }}>
               <span className="block text-lg font-semibold">{data.name}</span>
-              <span className="block text-sm text-slate-600">{data.assistant} · {estados[data.state] ?? data.state}</span>
+              <span className="block text-sm text-muted-foreground">{data.assistant} · {estados[data.state] ?? data.state}</span>
             </button>
           </li>)}
         </ul>}
@@ -162,10 +162,10 @@ export function PortalDemo({ contacto, catalogo }: { contacto: string | null; ca
           <label htmlFor="invitacion" className="block text-sm font-semibold">{demos.length ? "Agregar otra invitación" : "¿Tienes una invitación?"}</label>
           <div className="mt-2 flex flex-wrap gap-2">
             <input id="invitacion" value={codigo} onChange={e => setCodigo(e.target.value)} autoComplete="off"
-              placeholder="Pega tu enlace de acceso" maxLength={2048} className="min-w-0 flex-1 rounded-xl border border-slate-400 bg-white px-3 py-2" required />
+              placeholder="Pega tu enlace de acceso" maxLength={2048} className="min-w-0 w-full flex-1 rounded-xl border border-input bg-card px-3 py-2" required />
             <button className={boton} disabled={cargando}>Ver demo</button>
           </div>
-          <p className="mt-2 text-sm text-slate-600">Comparte la invitación solo con su destinatario. Usa datos ficticios al conversar.</p>
+          <p className="mt-2 text-sm text-muted-foreground">Comparte la invitación solo con su destinatario. Usa datos ficticios al conversar.</p>
         </form>}
       </section>
       {demos.map(d => <div key={d.token} hidden={d.token !== seleccion}>
@@ -208,11 +208,11 @@ function Conversacion({ token, data, contacto, actualizar, volver }: {
     } catch (e) { setError((e as Error).message); }
     finally { setOcupado(false); }
   }
-  return <section aria-labelledby={id + "-titulo"} className="mt-6 rounded-3xl border border-slate-300 bg-white p-4 sm:p-7">
+  return <section aria-labelledby={id + "-titulo"} className="mt-6 rounded-3xl border border-border bg-card p-4 sm:p-7">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 id={id + "-titulo"} className="text-xl font-bold">{data.assistant} · {data.name}</h2>
-        <p className="mt-1 text-sm text-slate-600">{estados[data.state] ?? data.state}{data.state === "active" && <> · Acceso hasta <time dateTime={data.deadline}>{new Date(data.deadline).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></>}</p>
+        <p className="mt-1 text-sm text-muted-foreground">{estados[data.state] ?? data.state}{data.state === "active" && <> · {data.invitationPending ? "Invitación válida hasta " : "Sesión activa hasta " }<time dateTime={data.deadline}>{new Date(data.deadline).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></>}</p>
       </div>
       <button type="button" className={secundario} onClick={volver} disabled={ocupado}>Volver a demos</button>
     </div>
@@ -220,10 +220,10 @@ function Conversacion({ token, data, contacto, actualizar, volver }: {
       actualizar={actualizar} contacto={contacto} />}
     {data.state === "active" && <>
       <div aria-live="polite" className="mt-4 space-y-3">
-        {data.greeting && <p className="whitespace-pre-wrap break-words rounded-xl bg-slate-100 p-3">{data.greeting}</p>}
+        {data.greeting && <p className="whitespace-pre-wrap break-words rounded-xl bg-muted p-3">{data.greeting}</p>}
         {data.turns.map(t => <div key={t.id} className="space-y-2">
-          <p className="ml-auto max-w-[90%] whitespace-pre-wrap break-words rounded-xl bg-teal-100 p-3"><strong>Tú: </strong>{t.question}</p>
-          <p className="whitespace-pre-wrap break-words rounded-xl bg-slate-100 p-3"><strong>{data.assistant}: </strong>{t.answer}</p>
+          <p className="ml-auto max-w-[90%] whitespace-pre-wrap break-words rounded-xl bg-accent p-3 text-accent-foreground"><strong>Tú: </strong>{t.question}</p>
+          <p className="whitespace-pre-wrap break-words rounded-xl bg-muted p-3"><strong>{data.assistant}: </strong>{t.answer}</p>
         </div>)}
       </div>
       {pendiente && <p role="status" className="mt-4">La respuesta está pendiente de confirmación. Consulta el estado en unos instantes.</p>}
@@ -231,7 +231,7 @@ function Conversacion({ token, data, contacto, actualizar, volver }: {
         <label htmlFor={id + "-mensaje"} className="mb-1 block text-sm font-semibold">Tu mensaje</label>
         <textarea id={id + "-mensaje"} value={texto} onChange={e => setTexto(e.target.value)}
           disabled={ocupado || pendiente} maxLength={2000} rows={3} required
-          className="w-full resize-y rounded-xl border border-slate-400 p-3" />
+          className="w-full resize-y rounded-xl border border-input p-3" />
         <div className="mt-2 flex flex-wrap gap-2">
           <button className={boton} disabled={ocupado || pendiente || !texto.trim()}>Enviar</button>
           <button type="button" className={secundario} disabled={ocupado} onClick={() => void ejecutar("read")}>Consultar estado</button>
@@ -240,7 +240,7 @@ function Conversacion({ token, data, contacto, actualizar, volver }: {
       </form>
     </>}
     {ocupado && <p role="status" className="mt-3">Procesando…</p>}
-    {error && <p role="alert" className="mt-3 text-red-800">{error}</p>}
+    {error && <p role="alert" className="mt-3 text-destructive">{error}</p>}
     {data.state !== "active" && <div className="mt-4 space-y-2">
       <p>Si quieres conocer cómo se configuraría Vocero para tu negocio, contacta a ModoNext.</p>
       {contacto && <a className="inline-block rounded-xl bg-teal-800 px-4 py-2.5 font-semibold text-white" href={contacto} rel="noreferrer">Solicitar información</a>}
@@ -286,7 +286,7 @@ function CanalWhatsApp({ token, status, webActiva, actualizar, contacto }: {
       {abierto && <form className="space-y-2" onSubmit={e => { e.preventDefault(); void operar("start"); }}>
         <label htmlFor={id + "-tel"} className="block text-sm">Tu número de WhatsApp con código de país</label>
         <input id={id + "-tel"} type="tel" autoComplete="tel" value={telefono} onChange={e => setTelefono(e.target.value)}
-          maxLength={16} minLength={7} required className="w-full rounded-xl border border-slate-400 bg-white px-3 py-2 sm:w-auto" />
+          maxLength={16} minLength={7} required className="w-full rounded-xl border border-input bg-card px-3 py-2 sm:w-auto" />
         <button className={boton + " ml-0 sm:ml-2"} disabled={ocupado}>Preparar mensaje de vinculación</button>
       </form>}
     </>}

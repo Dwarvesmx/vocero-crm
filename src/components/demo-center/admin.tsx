@@ -109,7 +109,7 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
       ...(space ? { action: "edit", id: space.id, expectedGeneration: space.generation } : { action: "create" }),
       space: {
         name: form.get("name"), commercialName: form.get("commercialName"), sector: form.get("sector"),
-        description: form.get("description"), visualIdentity: { color: form.get("color"), demoPolicy: form.get("demoPolicy") },
+        description: form.get("description"), visualIdentity: { color: form.get("color"), demoPolicy: form.get("demoPolicy") || undefined },
       },
     }, false, event.currentTarget);
   }
@@ -164,7 +164,8 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
               defaultValue={space?.description ?? (sector === "Personalizado" ? "" : "Datos ficticios para una demostración editable.")} /></label>
             <label className="block">Color de identidad<input className="ml-2" name="color" type="color" defaultValue={color} /></label>
             <label className="block">Acceso conversacional de prospectos
-              <select name="demoPolicy" className={inputStyle} defaultValue={(space?.visualIdentity as {demoPolicy?:string} | undefined)?.demoPolicy ?? "supervised"}>
+              <select name="demoPolicy" className={inputStyle} defaultValue={(space?.visualIdentity as {demoPolicy?:string} | undefined)?.demoPolicy ?? ""}>
+                <option value="">Heredar política global</option>
                 <option value="disabled">Deshabilitado</option>
                 <option value="supervised">Supervisado: autorización administrativa previa</option>
                 <option value="automatic">Piloto restringido</option>
@@ -218,7 +219,7 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
               visitorBudget = visitorInput ? usdToMicro(visitorInput) : null;
             } catch { setMessage("Introduce presupuestos válidos en USD, con hasta seis decimales."); return; }
             void send({ ...(space ? { action: "limits", id: space.id, expectedGeneration: space.generation }
-              : { action: "globalLimits", expectedVersion: globalPolicy?.version ?? 0 }), limits: {
+              : { action: "globalLimits", expectedVersion: globalPolicy?.version ?? 0, conversationalPolicy: form.get("conversationalPolicy") }), limits: {
               ...values, budgetMicroUsd: budget, sessionBudgetMicroUsd: sessionBudget,
               renewalPeriod: form.get("renewalPeriod"),
               visitorPeriod: form.get("visitorPeriod") || null,
@@ -228,17 +229,24 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
             } }, !space, event.currentTarget);
           }}>
             <h2 className="font-semibold">{space ? "Límites del espacio" : "Límites globales de Demo Center"}</h2>
-            <p className="text-sm text-muted-foreground">Las cuotas y los presupuestos se renuevan por calendario UTC mientras la política esté habilitada. La organización y el espacio aplican sus límites conjuntamente.</p>
+            <p className="text-sm text-muted-foreground">Las cuotas y los presupuestos se renuevan por calendario UTC mientras la política esté habilitada. Los espacios heredan los límites globales. Si configuras límites del espacio, se aplican también.</p>
             <div className="grid gap-2 sm:grid-cols-2">
               {limitCounters.map(([key, label]) => <label key={key}>{label}<input className={inputStyle} name={key}
                 type="number" required min={0} step="any" max={key === "maxDurationSeconds" || key === "maxIdleSeconds" ? 35791394 : 2147483647} defaultValue={(policy?.[key] ?? 0) / (key === "maxDurationSeconds" || key === "maxIdleSeconds" ? 60 : 1)} /></label>)}
               <label>{space ? "Presupuesto del espacio (USD)" : "Presupuesto global (USD)"}<input className={inputStyle} name="budgetMicroUsd" required
                 inputMode="decimal" pattern="[0-9]{1,12}([.][0-9]{1,6})?" defaultValue={microToUsd(policy?.budgetMicroUsd ?? "0")} /></label>
-              {space && <label>Presupuesto por sesión (USD)<input className={inputStyle} name="sessionBudgetMicroUsd"
-                inputMode="decimal" pattern="[0-9]{1,12}([.][0-9]{1,6})?" defaultValue={microToUsd(policy?.sessionBudgetMicroUsd)} /></label>}
+              <label>Presupuesto por sesión (USD)<input className={inputStyle} name="sessionBudgetMicroUsd"
+                inputMode="decimal" pattern="[0-9]{1,12}([.][0-9]{1,6})?" defaultValue={microToUsd(policy?.sessionBudgetMicroUsd)} /></label>
               <label>Renovación de cuotas y presupuesto<select className={inputStyle} name="renewalPeriod" defaultValue={policy?.renewalPeriod ?? "month"}>
                 {periods.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
             </div>
+            {!space && <label>Acceso por defecto para espacios publicados<select className={inputStyle} name="conversationalPolicy"
+              defaultValue={globalPolicy?.conversationalPolicy ?? "supervised"}>
+              <option value="supervised">Acceso privado con autorización</option>
+              <option value="automatic_commercial">Automático para prospectos elegibles</option>
+              <option value="automatic">Piloto restringido</option>
+              <option value="disabled">Deshabilitado</option>
+            </select></label>}
             <details>
               <summary>Cuota y presupuesto por visitante de WhatsApp</summary>
               <div className="mt-2 grid gap-2 sm:grid-cols-2">

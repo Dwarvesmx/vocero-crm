@@ -7,15 +7,16 @@ import { externalIdentityLookup } from "./external-session";
 type Notice = "started" | "ended";
 
 export async function encolarAvisoDemo(sql: TransactionSql, org: string, session: string, account: string,
-  thread: string, kind: Notice, inboundAt: string) {
-  const [s] = await sql`select s.space_id,s.conversation_id,s.route_generation,v.name
+  thread: string, kind: Notice, inboundAt: string, otraDemo = false) {
+  const [s] = await sql`select s.space_id,s.conversation_id,s.route_generation,v.name,p.commercial_name
     from demo_session s join demo_profile_version v on (v.organization_id,v.space_id,v.id)=(s.organization_id,s.space_id,s.profile_version_id)
+    join demo_space p on (p.organization_id,p.id)=(s.organization_id,s.space_id)
     where s.organization_id=${org} and s.id=${session} and s.kind='external'`;
   if (!s || !canalDemoWhatsApp()) return;
   const request = `demo-notice:${session}:${kind}`;
   const text = kind === "started" ?
-    `Empezó la demo con ${s.name}. Escribe tu primera pregunta. Si quieres salir, escribe TERMINAR DEMO.` :
-    "La demostración terminó. ModoNext puede ayudarte a continuar con la atención comercial una vez revisada esta conversación.";
+    `¡Hola! Soy ${s.name}, de ${s.commercial_name}. ¿En qué te ayudo?` :
+    "La demostración terminó. Gracias por probarla.";
   const [prior] = await sql`select j.id,j.account_ref,j.thread_ref,j.conversation_id,m.text,m.demo_session_id
     from zernio_whatsapp_outbox j join message m on (m.organization_id,m.id)=(j.organization_id,j.message_id)
     where j.organization_id=${org} and j.request_key=${request}`;
@@ -31,7 +32,7 @@ export async function encolarAvisoDemo(sql: TransactionSql, org: string, session
     values(${job},${org},${s.conversation_id},${message},${account},${thread},${request},'retenido')`;
   await sql`insert into demo_session_event(id,organization_id,space_id,session_id,type,actor,reason_code,metadata)
     values(${randomUUID()},${org},${s.space_id},${session},'whatsapp_lifecycle_notice','crm','prospect_transition',
-      ${JSON.stringify({ kind, message, job, inboundAt })}::jsonb)`;
+      ${JSON.stringify({ kind, message, job, inboundAt, otraDemo })}::jsonb)`;
   return job;
 }
 

@@ -73,20 +73,25 @@ export async function caducarDemosConversacionales() {
   }
 }
 
-export async function cerrarPorCuotaDemo(org: string, space: string, session: string, dispatch: string, digest: string) {
+export async function cerrarPorCuotaDemo(org: string, space: string, session: string, dispatch: string, digest: string, porSolicitud = false) {
   if (!canalConversacional()) return;
   await getSql().begin(async sql => {
     await sql`select id from organization where id=${org} for update`;
-    const [s] = await sql`select l.phone_lookup,l.account_ref,l.thread_ref,m.wa_timestamp at time zone 'UTC' as inbound_at,m.text
+    const [s] = await sql`select l.phone_lookup,l.account_ref,l.thread_ref,m.wa_timestamp at time zone 'UTC' as inbound_at,m.text,
+      exists(select 1 from demo_usage_operation o where o.organization_id=s.organization_id and o.session_id=s.id
+        and o.operation_key=d.id and o.evidence->'provider'->>'otraDemo'='true') as otra_demo
       from demo_session s join demo_whatsapp_link l on (l.organization_id,l.external_session_id)=(s.organization_id,s.id)
       join demo_identity_route r on r.organization_id=s.organization_id and r.session_id=s.id and r.mode='demo' and r.generation=s.route_generation
       join dispatch d on (d.organization_id,d.demo_session_id,d.route_generation)=(s.organization_id,s.id,s.route_generation)
       join message m on m.organization_id=s.organization_id and m.demo_session_id=s.id and d.message_ids ? m.id
       where s.organization_id=${org} and s.space_id=${space} and s.id=${session} and s.state='active' and d.id=${dispatch}
         and d.scope_kind='demo' and d.status in ('en_vuelo','entregado') and jsonb_array_length(d.message_ids)=1
-        and m.scope_kind='demo' and m.direction='in' and m.route_generation=s.route_generation for update of s,r`;
+        and m.scope_kind='demo' and m.direction='in' and m.route_generation=s.route_generation
+        and (not ${porSolicitud} or exists(select 1 from demo_usage_operation o where o.organization_id=s.organization_id
+          and o.session_id=s.id and o.operation_key=d.id and o.status='settled' and o.evidence->'provider'->>'fin'='true'))
+      for update of s,r`;
     if (!s?.text || createHash("sha256").update(s.text.trim()).digest("hex") !== digest) return;
-    await bloquearRutaWhatsApp(sql, org, s.phone_lookup, session, "closed", "generation_quota");
-    await encolarAvisoDemo(sql, org, session, s.account_ref, s.thread_ref, "ended", new Date(s.inbound_at).toISOString());
+    await bloquearRutaWhatsApp(sql, org, s.phone_lookup, session, "closed", porSolicitud ? "prospect_finished" : "generation_quota");
+    await encolarAvisoDemo(sql, org, session, s.account_ref, s.thread_ref, "ended", new Date(s.inbound_at).toISOString(), porSolicitud && s.otra_demo === true);
   });
 }

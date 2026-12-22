@@ -32,7 +32,7 @@ async function vinculos(sql: TransactionSql, org: string, cuenta: string, hilo: 
 }
 
 async function asignar(sql: TransactionSql, org: string, cuenta: string, evento: EventoWhatsAppZernio, challengeHash: string,
-  persona: ReturnType<typeof identidad>, ahora: Date, oferta?: { metadata: Row }) {
+  persona: ReturnType<typeof identidad>, ahora: Date, oferta?: { metadata: Row; dispatch?: string }) {
   if (!canalDemoWhatsApp() || !permiteDespachoWhatsAppZernio(evento) || !persona.phone || !persona.lookup || !challengeHash) return;
   await sql`select id from organization where id=${org} for update`;
   const hilo = evento.conversation.id;
@@ -65,7 +65,7 @@ async function asignar(sql: TransactionSql, org: string, cuenta: string, evento:
   if (!conv || ambiguo || conv.channel !== "whatsapp" || (conv.channel_thread_ref && conv.channel_thread_ref !== hilo) ||
       !conv.ai_enabled || conv.handoff_at || conv.handoff_pending_message_id) throw new SimulatorError("thread_unavailable");
   const [pendiente] = await sql`select 1 from dispatch where organization_id=${org} and conversation_id=${conv.id}
-    and scope_kind='commercial' and status in ('pendiente','en_vuelo')
+    and scope_kind='commercial' and status in ('pendiente','en_vuelo') and id is distinct from ${oferta?.dispatch ?? null}
     union all select 1 from zernio_whatsapp_outbox where organization_id=${org} and conversation_id=${conv.id}
     and status in ('pendiente','procesando','retenido','iniciado','incierto')
     union all select 1 from zernio_whatsapp_outbox j join message m on (m.organization_id,m.id)=(j.organization_id,j.message_id)
@@ -137,13 +137,14 @@ async function asignar(sql: TransactionSql, org: string, cuenta: string, evento:
   return "linked";
 }
 
-async function encolar(sql: TransactionSql, org: string, evento: EventoWhatsAppZernio, conv: string, sesion?: Row) {
+async function encolar(sql: TransactionSql, org: string, evento: EventoWhatsAppZernio, conv: string, sesion?: Row,
+  generacionTransicion?: number) {
   const texto = evento.message.text?.trim();
   if (!texto) return;
   const [m] = await sql`insert into message(id,organization_id,conversation_id,wa_message_id,direction,type,text,status,wa_timestamp,
     scope_kind,demo_session_id,route_generation)
     values(${randomUUID()},${org},${conv},${evento.message.platformMessageId},'in','text',${texto},'delivered',
-      ${evento.message.sentAt}::timestamptz,${sesion ? "demo" : "blocked"},${sesion?.id ?? null},${sesion?.route_generation ?? null})
+      ${evento.message.sentAt}::timestamptz at time zone 'UTC',${sesion ? "demo" : "blocked"},${sesion?.id ?? null},${sesion?.route_generation ?? generacionTransicion ?? null})
     on conflict(wa_message_id) do nothing returning id`;
   if (!m || !sesion) return;
   await sql`insert into dispatch(id,organization_id,conversation_id,scope_kind,demo_session_id,route_generation,status,message_ids,
@@ -187,7 +188,9 @@ async function seleccionar(sql: TransactionSql, org: string, cuenta: string, eve
   const [r] = await sql`select * from demo_identity_route where organization_id=${org} and channel='whatsapp' and identity_lookup=${link.phone_lookup} for update`;
   if (r?.mode === "commercial" && r.blocked_since && posteriorAlCorte(evento.message.sentAt, new Date(r.blocked_since), ahora)) return "commercial";
   if (r?.mode !== "demo") {
-    await encolar(sql, org, evento, link.conversation_id);
+    const duranteTransicion = r?.mode === "blocked" && permiteDespachoWhatsAppZernio(evento) &&
+      posteriorAlCorte(evento.message.sentAt, new Date(r.blocked_since), ahora) && !finDemo(evento.message.text);
+    await encolar(sql, org, evento, link.conversation_id, undefined, duranteTransicion ? Number(r.generation) : undefined);
     return "blocked";
   }
   const [s] = await sql`select s.*,l.linked_at,b.expires_at as binding_expiry,a.expires_at as auth_expiry,
@@ -307,4 +310,58 @@ export async function recibirWhatsAppConSelector(org: string, cuenta: string, ev
   await conciliarSalidasWhatsApp(org, cuenta, evento.conversation.id, true);
   const revalidado = await seleccionarYPersistir(org, cuenta, evento, false);
   return typeof revalidado === "symbol" ? null : revalidado;
+}
+
+/** El agente interpreta; solo el mensaje firmado de este despacho puede responder la oferta. */
+export async function decidirDemoWhatsApp(org: string, conversation: string, dispatch: string, decision: "accept" | "decline") {
+  if (!canalConversacional()) throw new SimulatorError("demo_disabled",503);
+  const run = () => getSql().begin(async sql => {
+    await sql`select id from organization where id=${org} for update`;
+    const [source] = await sql`select w.payload,z.account_ref,c.channel_thread_ref
+      from dispatch d join conversation c on (c.organization_id,c.id)=(d.organization_id,d.conversation_id)
+      join contact t on (t.organization_id,t.id)=(c.organization_id,c.contact_id)
+      join zernio_whatsapp_credentials z on z.organization_id=d.organization_id and z.enabled
+      join message m on m.organization_id=d.organization_id and m.conversation_id=c.id and d.message_ids ? m.id
+      join webhook_event w on w.organization_id=d.organization_id and w.fuente='zernio_whatsapp'
+        and w.payload->'message'->>'platformMessageId'=m.wa_message_id
+      where d.organization_id=${org} and d.id=${dispatch} and d.conversation_id=${conversation}
+        and d.scope_kind='commercial' and d.status in ('en_vuelo','entregado') and jsonb_array_length(d.message_ids)=1
+        and c.channel='whatsapp' and c.ai_enabled and not c.is_test and not t.ai_paused
+        and c.handoff_at is null and c.handoff_pending_message_id is null
+        and m.direction='in' and m.scope_kind='commercial' and w.payload->>'event'='message.received'
+        and w.payload->'conversation'->>'id'=c.channel_thread_ref
+        and coalesce(w.payload->'account'->>'accountId',w.payload->'account'->>'id')=z.account_ref
+        and w.created_at>=clock_timestamp()-interval '5 minutes'
+        and not exists(select 1 from message later where later.organization_id=m.organization_id and later.conversation_id=c.id
+          and later.direction='in' and later.scope_kind='commercial'
+          and (later.wa_timestamp,later.created_at,later.id)>(m.wa_timestamp,m.created_at,m.id))
+      limit 1`;
+    if (!source) throw new SimulatorError("consent_unverified",403);
+    const event = source.payload as EventoWhatsAppZernio;
+    const account = String(source.account_ref);
+    const persona = identidad(org, account, event);
+    if (!persona.lookup || !permiteDespachoWhatsAppZernio(event)) throw new SimulatorError("consent_unverified",403);
+    const [clock] = await sql`select clock_timestamp() as now`;
+    const now = new Date(clock!.now);
+    const offer = await ofertaAceptada(sql, org, account, event, persona.lookup, persona.alias, now, true);
+    if (!offer || offer.metadata.conversation !== conversation) throw new SimulatorError("consent_unverified",403);
+    if (decision === "decline") {
+      await sql`update demo_whatsapp_link set expires_at=clock_timestamp()
+        where organization_id=${org} and account_ref=${account} and challenge_hash=${offer.challenge_hash}`;
+      return { status: "declined" };
+    }
+    const linked = await asignar(sql, org, account, event, offer.challenge_hash, persona, now, {metadata:offer.metadata,dispatch});
+    if (!linked) throw new SimulatorError("consent_unverified",403);
+    return { status: "started" };
+  });
+  try { return await run(); }
+  catch (error) {
+    if (!(error instanceof SimulatorError) || error.code !== "thread_busy") throw error;
+    const [target] = await getSql()`select c.channel_thread_ref,z.account_ref from conversation c
+      join zernio_whatsapp_credentials z on z.organization_id=c.organization_id and z.enabled
+      where c.organization_id=${org} and c.id=${conversation} and c.channel='whatsapp'`;
+    if (!target?.channel_thread_ref) throw error;
+    await conciliarSalidasWhatsApp(org,String(target.account_ref),String(target.channel_thread_ref),true);
+    return run();
+  }
 }

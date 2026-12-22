@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { cerrarPorCuotaDemo } from "./whatsapp-lifecycle";
 import {createHash} from "node:crypto";
 import {getSql} from "@/lib/db";
 import {demoKnowledge} from "./knowledge";
@@ -6,11 +8,28 @@ import {settleDemoOperation} from "./finance";
 import {SimulatorError} from "./simulator";
 import type {DemoProvider,Quote} from "./openrouter";
 import {canalDemoWhatsApp} from "./whatsapp-link";
+const respuestaDemo = z.object({
+  accion: z.enum(["responder", "finalizar", "otra_demo"]),
+  respuesta: z.string().trim().max(2500),
+}).strict();
+
+function leerRespuesta(text: string | null) {
+  const body = text?.trim() ?? "";
+  const structured = body.startsWith("```") ? body.slice(body.indexOf("\n") + 1, body.lastIndexOf("```")).trim() : body;
+  if (!structured.startsWith("{")) return { texto: text, fin: false, otraDemo: false };
+  try {
+    const parsed = respuestaDemo.safeParse(JSON.parse(structured));
+    if (parsed.success) return { texto: parsed.data.respuesta || null, fin: parsed.data.accion !== "responder",
+      otraDemo: parsed.data.accion === "otra_demo" };
+  } catch { /* Una salida incompleta no autoriza un cambio de ámbito. */ }
+  return { texto: null, fin: false, otraDemo: false };
+}
+
 export async function generateExternal(org:string,space:string,session:string,key:string,text:string,provider:DemoProvider){
  const db=getSql(),digest=createHash('sha256').update(text).digest('hex');
  const prepared=await db.begin(async sql=>{
   await sql`select id from organization where id=${org} for update`;
-  const [s]=await sql`select s.*,a.created_by from demo_session s join demo_authorization a on (a.organization_id,a.space_id,a.id)=(s.organization_id,s.space_id,s.authorization_id)
+  const [s]=await sql`select s.*,a.created_by,p.commercial_name from demo_session s join demo_authorization a on (a.organization_id,a.space_id,a.id)=(s.organization_id,s.space_id,s.authorization_id)
     join demo_space p on (p.organization_id,p.id)=(s.organization_id,s.space_id)
     join demo_space_access access on (access.organization_id,access.space_id)=(p.organization_id,p.id)
     join demo_identity_route r on r.organization_id=s.organization_id and r.session_id=s.id and r.mode='demo' and r.generation=s.route_generation
@@ -41,16 +60,25 @@ export async function generateExternal(org:string,space:string,session:string,ke
   const history=await sql`select user_text,assistant_text from demo_simulation_turn where organization_id=${org} and space_id=${space} and session_id=${session} order by created_at,id`;
   const knowledge=await demoKnowledge({organizationId:org,userId:String(s.created_by)},space,text);
   const messages=buildSimulatorMessages({profile:{name:profile.name,role:profile.role,tone:profile.tone,instructions:profile.instructions,greeting:profile.greeting,escalationRules:profile.escalation_rules},knowledge:knowledge?.fragments.map(f=>f.text??'')??[],history:[...history.flatMap(t=>[{role:'user' as const,content:String(t.user_text)},{role:'assistant' as const,content:String(t.assistant_text)}]),{role:'user',content:text}]});
+  const [whatsapp]=await sql`select 1 from demo_whatsapp_link where organization_id=${org} and external_session_id=${session}`;
+  if (whatsapp) messages.unshift({role:"system",content:
+    'Entrega solo un objeto JSON con las claves accion y respuesta. Clasifica el último mensaje según su intención. ' +
+    'Nombre comercial de referencia: ' + JSON.stringify(s.commercial_name) + '. ' +
+    'Usa accion="finalizar" únicamente si el cliente pide inequívocamente terminar esta experiencia, o volver a Lukas. Usa accion="otra_demo" únicamente si pide probar otra demostración. ' +
+    'No cierres por cancelar un pedido simulado, dar las gracias, preguntar o expresar una intención ambigua. ' +
+    'En los demás casos usa accion="responder" y escribe la respuesta natural en respuesta, sin tablas ni encabezados Markdown. ' +
+    'Usa el nombre comercial del negocio cuando esté disponible. Aclara el carácter simulado al confirmar una operación, sin repetirlo en cada turno.'});
   if(messages.reduce((n,m)=>n+Buffer.byteLength(m.content,'utf8')+256,256)+quote.output>quote.context)throw new SimulatorError('context_too_large',422);
   const idle=Math.min(...(s.limits_snapshot as Array<Record<string,unknown>>).map(p=>Number(p.max_idle_seconds)));
   await sql`update demo_session set last_activity_at=clock_timestamp(),idle_deadline=least(expires_at,clock_timestamp()+${idle}*interval '1 second') where id=${session}`;
   await sql`update demo_usage_operation set status='uncertain',attempted_at=clock_timestamp(),user_text=${text} where id=${op.id}`;
-  return {op,execute:true,actor:String(s.created_by),messages,quote};
+  return {op,execute:true,actor:String(s.created_by),messages,quote,whatsapp:!!whatsapp};
  });
  if(prepared.execute){
   try{
    const result=await provider.execute(prepared.messages,prepared.quote!);
-   await db`update demo_usage_operation set provider_request_id=${result.id},response_text=${result.text},evidence=jsonb_set(evidence,'{provider}',${db.typed(JSON.stringify({usage:result.usage,model:result.model}),25)}::jsonb) where id=${prepared.op.id}`;
+   const parsed = prepared.whatsapp ? leerRespuesta(result.text) : {texto:result.text,fin:false,otraDemo:false};
+   await db`update demo_usage_operation set provider_request_id=${result.id},response_text=${parsed.fin ? null : parsed.texto},evidence=jsonb_set(evidence,'{provider}',${db.typed(JSON.stringify({usage:result.usage,model:result.model,fin:parsed.fin,otraDemo:parsed.otraDemo}),25)}::jsonb) where id=${prepared.op.id}`;
    if(result.cost!==null&&result.model===prepared.quote!.model)await settleDemoOperation({organizationId:org,userId:prepared.actor},space,prepared.op.id,result.cost,result.usage,true);
   }catch{ /* nexo externo incierto: nunca repetir generación */ }
  }
@@ -58,6 +86,9 @@ export async function generateExternal(org:string,space:string,session:string,ke
   join demo_space p on p.organization_id=s.organization_id and p.id=s.space_id and p.status='active'
   join demo_identity_route r on r.session_id=s.id and r.organization_id=s.organization_id and r.mode='demo' and r.generation=s.route_generation
   where s.id=${session} and s.organization_id=${org} and exists(select 1 from demo_identity_binding b where b.organization_id=s.organization_id and b.space_id=s.space_id and b.authorization_id=a.id and b.identity_lookup=r.identity_lookup and b.state='verified' and (b.expires_at is null or b.expires_at>clock_timestamp())) and s.state='active' and s.expires_at>clock_timestamp() and s.idle_deadline>clock_timestamp() and a.state='active' and (a.expires_at is null or a.expires_at>clock_timestamp())`;
- const [result]=await db`select id,status,response_text,provider_request_id,actual_amount::text from demo_usage_operation where id=${prepared.op.id}`;
+ const [result]=await db`select id,status,response_text,provider_request_id,actual_amount::text,evidence->'provider'->>'fin' as finish from demo_usage_operation where id=${prepared.op.id}`;
+ if (allowed && result?.status === 'settled' && result.finish === 'true') {
+  await cerrarPorCuotaDemo(org,space,session,key,digest,true);
+ }
  return {contractVersion:1,operationId:result!.id,status:result!.status,text:allowed&&result!.status==='settled'?result!.response_text:null,generationId:result!.provider_request_id,actualMicroUsd:result!.actual_amount};
 }

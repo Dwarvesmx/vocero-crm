@@ -141,12 +141,7 @@ export async function ofrecerDemoWhatsApp(org: string, conversation: string, dis
     const { id } = await simulatorCommand({ organizationId: org, userId: String(p.created_by) },
       { action: "start", spaceId: String(p.id), requestKey: "wa-offer:" + dispatch },
       { tokenHash: hashCodigo(randomBytes(32).toString("base64url")), offerOnly: true }, sql);
-    const [session] = await sql`update demo_session set idle_deadline=least(idle_deadline,clock_timestamp()+interval '5 minutes') where organization_id=${org} and id=${id} returning limits_snapshot`;
-    const limits = session!.limits_snapshot as { max_duration_seconds: number; max_inbound_messages: number }[];
-    const seconds = Math.min(...limits.map(l => Number(l.max_duration_seconds)));
-    const turns = Math.min(...limits.map(l => Number(l.max_inbound_messages)));
-    const duration = seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds} s`;
-    const text = `Puedes probar ${p.name} con ${p.assistant} durante hasta ${duration} y ${turns} mensajes, sujeto a los límites de uso. Para cambiar de asistente, responde ACEPTO DEMO. Puedes salir escribiendo TERMINAR DEMO.`;
+    const text = `¿Quieres probar cómo atiende ${p.assistant} en ${p.commercial_name}? Si te interesa, dime y te paso con su asistente por aquí.`;
     const [link] = await sql`insert into demo_whatsapp_link(id,organization_id,space_id,web_session_id,account_ref,phone_lookup,challenge_hash,expires_at)
       select ${randomUUID()},s.organization_id,s.space_id,s.id,${account},${lookup},${hashCodigo(randomBytes(24).toString("base64url"))},
         least(s.expires_at,s.idle_deadline,clock_timestamp()+interval '5 minutes') from demo_session s where s.id=${id}
@@ -161,7 +156,7 @@ export async function ofrecerDemoWhatsApp(org: string, conversation: string, dis
 }
 
 export async function ofertaAceptada(sql: TransactionSql, org: string, account: string, event: EventoWhatsAppZernio,
-  lookup: string, alias: string | null, now: Date) {
+  lookup: string, alias: string | null, now: Date, ultimaOferta = false) {
   await sql`select id from organization where id=${org} for update`;
   const [offer] = await sql`select l.challenge_hash,l.space_id,e.metadata
     from demo_whatsapp_link l join demo_session_event e on (e.organization_id,e.space_id,e.session_id)=(l.organization_id,l.space_id,l.web_session_id)
@@ -184,6 +179,11 @@ export async function ofertaAceptada(sql: TransactionSql, org: string, account: 
     join demo_whatsapp_link l on l.organization_id=j.organization_id and l.challenge_hash=${offer.challenge_hash}
     where j.organization_id=${org} and j.conversation_id=${offer.metadata.conversation} and j.thread_ref=${event.conversation.id}
     and j.account_ref=${account} and j.status='completado' and m.scope_kind='commercial' and m.direction='out'
-    and m.text=${offer.metadata.text} and m.created_at>=l.created_at order by m.created_at desc limit 1`;
+    and m.text=${offer.metadata.text} and m.created_at>=l.created_at
+    and (not ${ultimaOferta} or not exists(select 1 from message posterior
+      where posterior.organization_id=m.organization_id and posterior.conversation_id=m.conversation_id
+        and posterior.scope_kind='commercial' and posterior.direction='out'
+        and (posterior.created_at,posterior.id)>(m.created_at,m.id)))
+    order by m.created_at desc limit 1`;
   return sent && posteriorAlCorte(event.message.sentAt, new Date(sent.sent_at), now) ? offer : null;
 }

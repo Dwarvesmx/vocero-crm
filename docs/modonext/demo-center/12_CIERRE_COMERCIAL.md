@@ -107,3 +107,24 @@ ROLLBACK;
 Si urge recuperar el servicio mientras se publica el parche, aplicar la reversión anterior a ambas imágenes y conservar 0053. Revisar primero si quedaron invitaciones web automáticas activas y revocarlas si corresponde. Una vez publicado el parche, actualizar únicamente Vocero si Nea sigue en `beef836`. Los eventos pendientes siguen el mecanismo normal de reintentos. Cualquier evento agotado se debe evaluar individualmente después de verificar el circuito actual. La aceptación requiere un mensaje nuevo real, su entrada en la bandeja y la respuesta de Lukas.
 
 **Verificación focalizada en DEV:** el evento firmado llegó con HTTP 200 y quedó `pendiente` en `8590390`. Con el parche se persistió como comercial, se actualizó `last_inbound_at` y se creó un despacho. Pasaron los cinco casos del circuito aislado de WhatsApp y TypeScript. Candidata para Coolify: `ghcr.io/dwarvesmx/vocero-crm:2.7.0-demo-center.comercial.2`. Aceptación real pendiente.
+
+## Consolidación de la experiencia comercial · 22 de diciembre de 2026
+
+El propietario reportó restablecida la recepción tras reconectar Zernio con Meta. En Vocero `3e5b228` y Nea `beef836` acreditó oferta e inicio autónomos de NOVA Pizza Nova, consulta de productos, pedido simulado de 478 MXN y retorno de Lukas con contexto comercial. Esa evidencia corresponde a la pareja desplegada antes de esta consolidación.
+
+- Lukas puede remitir a Vocero una aceptación o un rechazo expresado de forma natural. El CRM exige un solo mensaje entrante firmado, el despacho de origen de la conversación, la oferta vigente y la asociación comprobada con el contacto, la cuenta y el hilo. La oferta debe ser el último mensaje comercial saliente. Las frases históricas siguen como vías compatibles.
+- En una demo por WhatsApp, la generación ya reservada distingue seguir atendiendo, terminar o pedir otra experiencia. Un cierre exige la liquidación de la operación y la ruta vigente. El mensaje de presentación usa el nombre publicado del asistente y el nombre comercial. Cerrar en dos canales sigue la conciliación existente.
+- La restitución reutiliza el protocolo firmado `commercial.resume` y la cola comercial. Vocero recupera mensajes auténticos de la generación bloqueada y verifica la ruta y la ventana antes del turno. Nea usa el historial comercial y entrega el seguimiento con identidad de respuesta estable. El seguimiento solo solicita texto para el cliente. Una petición de otra demo pasa como una señal explícita, separada del historial ficticio.
+- Se mantienen configuración, renovación y montos vigentes, revocación, catálogo e invitaciones privadas. Las reglas aplican a los espacios publicados. Para Casa Horizonte, reutilizar el perfil Horizonte, el espacio y el bloque ficticio descritos en la tabla de configuración de este expediente. La prueba acreditada consta en [portal comercial](10_PORTAL_COMERCIAL.md). La activación productiva de Casa Horizonte queda pendiente de verificar en el panel.
+- La desconexión de Zernio, las alertas administrativas y la evaluación de v1 a v2 antes del 7 de marzo de 2027 quedan como tres trabajos independientes. Esta intervención conserva la configuración de Zernio y App Purificadora.
+
+### Instalación y reversión de la consolidación
+
+1. El propietario actualiza primero Nea. La versión acepta el despacho comercial ordinario y `commercial.resume`. Verificar el commit activo.
+2. Actualizar Vocero y verificar el commit activo. Se reutilizan la cola comercial, su campo de contexto y la migración 0053. Los accesos y presupuestos actuales continúan aplicándose.
+3. La aceptación productiva requiere una oferta real seguida de aceptación o rechazo natural, presentación de NOVA, consulta o pedido simulado, cierre natural y regreso de Lukas sin escribir otro mensaje. Conservar el registro de conciliación.
+4. Para revertir, volver primero a Vocero `2.7.0-demo-center.comercial.2` y luego a Nea `2.0.2-demo-center.comercial.1`. Si existen despachos de reanudación activos, terminar su procesamiento bajo la pareja compatible antes de revertir Nea. Mantener el historial, la contabilidad y las sesiones.
+
+**Pruebas locales focalizadas.** Vocero 5/5 en PostgreSQL descartable y Nea 9/9 con CRM y modelo simulados. Se comprobó aceptación natural, rechazo de despachos antiguos y repetidos, cierre natural con liquidación, conservación de cuarentena incierta, reanudación con y sin mensajes y ausencia de generación para una ruta obsoleta. Sin pruebas facturables nuevas.
+
+**Tags de la candidata.** `ghcr.io/dwarvesmx/vocero-crm:2.7.0-demo-center.comercial.3` y `ghcr.io/dwarvesmx/nea-agent:2.0.2-demo-center.comercial.2`. Aceptación real pendiente para esta pareja.

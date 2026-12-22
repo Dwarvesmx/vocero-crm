@@ -1,3 +1,4 @@
+import { contextoDeReanudacion, esReanudacionComercial, fijarSobreDeReanudacion } from "./commercial-resume";
 import {commercialMessageScope} from "@/server/inbox/message-scope";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
@@ -240,6 +241,9 @@ export async function construirEvento(
     conv.id,
     fila.messageIds ?? []
   );
+  const resume = esReanudacionComercial(fila.id)
+    ? await contextoDeReanudacion(fila.organizationId, fila.conversationId, fila.id, true) : null;
+  if (esReanudacionComercial(fila.id) && !resume) return null;
   const candidataGeneral = fila.scopeKind === "commercial" && !conv.isTest &&
     conv.channel === "whatsapp" && Boolean(conv.channelThreadRef) && cobrosGenerales(org.id) &&
     process.env.COMERCIAL_V1_ENABLED === "true" && process.env.COMERCIAL_BOT_ENABLED === "true" &&
@@ -249,7 +253,7 @@ export async function construirEvento(
     .where(and(eq(schema.zernioWhatsappCredentials.organizationId, org.id), eq(schema.zernioWhatsappCredentials.enabled, true)))
     .limit(1) : [];
 
-  return armarEvento({
+  const evento = armarEvento({
     dispatchId: fila.id,
     organization: org,
     conversation: {
@@ -278,6 +282,7 @@ export async function construirEvento(
     firstMessageAt: fila.firstMessageAt,
     lastMessageAt: fila.lastMessageAt,
   });
+  return resume ? fijarSobreDeReanudacion({ ...evento, type: "commercial.resume", resume }) : evento;
 }
 
 /**

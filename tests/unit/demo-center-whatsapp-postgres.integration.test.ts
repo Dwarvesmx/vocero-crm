@@ -1,3 +1,4 @@
+import { construirEvento } from "@/server/brains/deliver";
 import { POST as ADMIN_SPACE } from "@/app/api/demo-center/route";
 import * as credenciales from "@/server/zernio/whatsapp-credenciales";
 import { build } from "esbuild";
@@ -52,6 +53,7 @@ vi.mock("@/server/demo-center/infra/finance", async original => ({
       const [op] = await getSql()`select status,reserved_amount from demo_usage_operation order by created_at desc limit 1`;
       expect(op).toMatchObject({ status: "uncertain", reserved_amount: "10" });
       const context = JSON.stringify(messages);
+      if(context.includes("Quiero volver con Lukas")) return { id: "finish-synthetic", text: JSON.stringify({accion:"finalizar",respuesta:""}), cost:"0.000005", usage:null, model:"fixture/model" };
       expect(context).toContain("Pizza ficticia Pepperoni");
       expect(context).not.toContain("Lukas privado");
       expect(context).not.toContain("Casa privada");
@@ -68,7 +70,7 @@ vi.mock("@/server/zernio/whatsapp-envio", () => ({
   enviarTextoWhatsAppZernio: async ({ cuentaAutorizada, conversationId, texto }: Record<string, string>) => {
     expect(cuentaAutorizada).toBe("wa-account");
     expect(conversationId).toBe("wa-thread");
-    if (texto?.startsWith("Empezó la demo") || texto?.startsWith("La demostración terminó")) { efectos.avisos++; return "notice-" + randomUUID(); }
+    if (texto?.startsWith("¡Hola! Soy ") || texto?.startsWith("La demostración terminó")) { efectos.avisos++; return "notice-" + randomUUID(); }
     expect(texto).toBe("Respuesta controlada de NOVA");
     efectos.salidas++;
     return efectos.salidas === 1 ? "wamid-out-demo-synthetic" : "wamid-out-" + randomUUID();
@@ -449,7 +451,21 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
       const [paid] = await sql`select status,actual_amount from demo_usage_operation where operation_key=${demoJob!.id}`;
       expect(paid).toMatchObject({ status: "settled", actual_amount: "5" });
       await marcarEntregado(demoJob!);
-      await enviar(evento("TERMINAR DEMO"));
+      await enviar(evento("Quiero volver con Lukas"));
+      const [finishJob] = await tomarPendientes(1);
+      const finishPayload = await construirDespachoWhatsAppDemo(finishJob!);
+      expect(finishPayload?.messages[0]?.text).toBe("Quiero volver con Lukas");
+      const finishScope = finishPayload!.demo.scope;
+      const finishText = "Quiero volver con Lukas";
+      const finishRequest = {contractVersion:1,organizationId:org,spaceId:finishScope.spaceId,
+        sessionId:finishScope.sessionId,operationKey:finishJob!.id};
+      const requestDemo = (body: object) => new Request("http://127.0.0.1/api/bot/demo", {
+        method:"POST", headers:{"content-type":"application/json","x-api-key":process.env.BOT_API_KEY!},
+        body:JSON.stringify(body),
+      });
+      expect((await FINANZAS(requestDemo({...finishRequest,action:"reserve",inputDigest:createHash("sha256").update(finishText).digest("hex")}))).status).toBe(200);
+      expect(await (await GENERAR(requestDemo({...finishRequest,text:finishText}))).json()).toMatchObject({status:"settled",text:null});
+      await marcarEntregado(finishJob!);
       const [closed] = await sql`select state from demo_session where id=${linked!.id}`;
       expect(closed!.state).toBe("closed");
       const [blocked] = await sql`select mode,generation from demo_identity_route where organization_id=${org}`;
@@ -480,7 +496,19 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
         values(${legacy},${org},${conv!.id},'entregado','[]'::jsonb,clock_timestamp(),clock_timestamp(),clock_timestamp())`;
       await expect(restituirWhatsApp(actor, "pizza", linked!.web_session_id, blocked!.generation)).rejects.toMatchObject({code:"thread_busy"});
       await sql`update dispatch set status='descartado' where id=${legacy}`;
-      await restituirWhatsApp(actor, "pizza", linked!.web_session_id, blocked!.generation);
+      await sql`insert into agent_profile(id,organization_id,enabled) values('agente-reanudacion-prueba',${org},true)`;
+      vi.stubEnv("ZERNIO_NEA_DISPATCH_ENABLED", "true");
+      try {
+        await restituirWhatsApp(actor, "pizza", linked!.web_session_id, blocked!.generation);
+        const resumeId = "resume:" + linked!.id;
+        const [resume] = await tomarPendientes(1);
+        expect(resume?.id).toBe(resumeId);
+        const envelope = await construirEvento(resume!);
+        expect(envelope).toMatchObject({type:"commercial.resume",messages:[],resume:{sessionId:linked!.id}});
+        expect(await construirEvento(resume!)).toEqual(envelope);
+        await sql`update dispatch set status='descartado' where id=${resumeId}`;
+        expect(await construirEvento(resume!)).toBeNull();
+      } finally { vi.stubEnv("ZERNIO_NEA_DISPATCH_ENABLED", "false"); }
       const [restored] = await sql`select mode from demo_identity_route where organization_id=${org}`;
       expect(restored!.mode).toBe("commercial");
       await expect(encolarEnvioWhatsAppZernio({organizationId:org,conversationId:conv!.id,accountRef:cuenta,
@@ -651,7 +679,7 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
       expect(thirdSession?.id).not.toBe(againSession!.id);
       expect(thirdSession?.profile_version_id).toBe(againSession!.profile_version_id);
     } finally { vi.unstubAllEnvs(); }
-  }, 60000);
+  }, 75000);
 
   it("autoriza automáticamente a dos prospectos aislados y respeta revocación", async () => {
     vi.stubEnv("DEMO_CONVERSATIONAL_ENABLED", "true");
@@ -680,7 +708,7 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
       for (const suffix of ["71","72"]) {
         const number="5255112233"+suffix, thread="auto-thread-"+suffix, conv="auto-conv-"+suffix, contact="auto-contact-"+suffix;
         expect((await admin({action:"pilotAllow",id:spaceId,expectedGeneration:generation++,phone:"+"+number})).status).toBe(200);
-        const incoming=evento("Quiero una demo",{phone:number,bsuid:null});
+        const incoming=evento("Quiero una demo",{phone:number,bsuid:null,sentAt:new Date(Date.now()-10000).toISOString()});
         incoming.conversation.id=thread; incoming.message.conversationId=thread;
         await enviar(incoming);
         await sql`update webhook_event set status='procesado' where payload->>'id'=${incoming.id}`;
@@ -688,7 +716,7 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
         await sql`insert into conversation(id,organization_id,contact_id,channel_thread_ref,ai_enabled) values(${conv},${org},${contact},${thread},true)`;
         const msg=randomUUID(), dispatch=randomUUID();
         await sql`insert into message(id,organization_id,conversation_id,wa_message_id,direction,type,text,status,wa_timestamp)
-          values(${msg},${org},${conv},${incoming.message.platformMessageId},'in','text','Quiero una demo','delivered',clock_timestamp())`;
+          values(${msg},${org},${conv},${incoming.message.platformMessageId},'in','text','Quiero una demo','delivered',${incoming.message.sentAt}::timestamptz at time zone 'UTC')`;
         await sql`insert into dispatch(id,organization_id,conversation_id,status,message_ids,not_before,first_message_at,last_message_at)
           values(${dispatch},${org},${conv},'entregado',${JSON.stringify([msg])}::jsonb,clock_timestamp(),clock_timestamp(),clock_timestamp())`;
         if (suffix === "71") {
@@ -759,10 +787,26 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
           expect(revokedResult!.result).toBe("consent_unverified");
           expect((await admin({action:"pilotUnblock",id:spaceId,expectedGeneration:generation++,participantId:pilot!.id})).status).toBe(200);
         }
-        const accept=evento("ACEPTO DEMO",{phone:number,bsuid:null});accept.conversation.id=thread;accept.message.conversationId=thread;
+        const accept=evento(suffix==="72" ? "Sí, me gustaría probarla" : "ACEPTO DEMO",{phone:number,bsuid:null});
+        accept.conversation.id=thread;accept.message.conversationId=thread;
         await enviar(accept);await enviar({...accept,id:randomUUID()});
-        const [acceptResult]=await sql`select payload->>'result' as result from webhook_event where payload->>'id'=${accept.id}`;
-        expect(acceptResult?.result).toBe("linked");
+        if (suffix==="72") {
+          const [entry]=await sql`select id from webhook_event where payload->>'id'=${accept.id}`;
+          await procesarEvento(entry!.id);
+          const [input]=await sql`select id from message where organization_id=${org} and wa_message_id=${accept.message.platformMessageId}`;
+          const consentDispatch=randomUUID();
+          await sql`insert into dispatch(id,organization_id,conversation_id,status,message_ids,not_before,first_message_at,last_message_at)
+            values(${consentDispatch},${org},${conv},'entregado',${JSON.stringify([input!.id])}::jsonb,clock_timestamp(),clock_timestamp(),clock_timestamp())`;
+          const decide = (dispatchId: string) => OFRECER(new Request("http://127.0.0.1/api/bot/demo/offer", {method:"POST",
+            headers:{"content-type":"application/json","x-api-key":process.env.BOT_API_KEY!},
+            body:JSON.stringify({contractVersion:1,conversationId:conv,dispatchId,decision:"accept"})}));
+          expect((await decide(dispatch)).status).toBe(403);
+          expect(await (await decide(consentDispatch)).json()).toEqual({status:"started"});
+          expect((await decide(consentDispatch)).status).toBe(403);
+        } else {
+          const [acceptResult]=await sql`select payload->>'result' as result from webhook_event where payload->>'id'=${accept.id}`;
+          expect(acceptResult?.result).toBe("linked");
+        }
         const [session]=await sql`select id,profile_version_id from demo_session where organization_id=${org} and conversation_id=${conv} and state='active'`;
         expect(session?.profile_version_id).toBe(profileId);sessions.push(session!.id);
         const [participant]=await sql`select id from demo_pilot_participant where organization_id=${org} and space_id=${spaceId} and phone_suffix=${number.slice(-4)}`;
@@ -782,7 +826,7 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
     vi.stubEnv("ZERNIO_NEA_DISPATCH_ENABLED", "true");
     vi.stubEnv("BRAIN_DISPATCH_URL", "http://127.0.0.1:9/vocero/dispatch");
     try {
-      await sql`insert into agent_profile(id,organization_id,enabled) values('agente-comercial-prueba',${org},true)`;
+      await sql`insert into agent_profile(id,organization_id,enabled) values('agente-comercial-prueba',${org},true) on conflict(organization_id) do update set enabled=true`;
       const entrante = evento("Consulta comercial", { phone: "+525511223399", bsuid: null });
       entrante.conversation.id = "comercial-sin-demo";
       entrante.message.conversationId = entrante.conversation.id;

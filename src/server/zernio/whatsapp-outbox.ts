@@ -1,3 +1,4 @@
+import { esReanudacionComercial } from "@/server/brains/commercial-resume";
 import { caducarDemosConversacionales } from "@/server/demo-center/infra/whatsapp-lifecycle";
 import { motivoBloqueoCobro } from "@/server/comercial/clip/cobro";
 import { prepararAvisosComerciales, motivoBloqueoAviso } from "@/server/comercial/avisos";
@@ -80,10 +81,19 @@ export async function encolarEnvioWhatsAppZernio(input: {
     if (input.aiGenerated && route && !input.sourceDispatchId) throw new StaleCommercialDispatchError("Falta el despacho de origen");
     let traceGeneration: number | null = null;
     if (input.aiGenerated && input.sourceDispatchId) {
+      const resume = esReanudacionComercial(input.sourceDispatchId);
       const source = await tx.execute(sql`select d.id,d.commercial_trace_generation from dispatch d
         where d.organization_id=${input.organizationId} and d.conversation_id=${input.conversationId}
           and d.id=${input.sourceDispatchId} and d.scope_kind='commercial' and d.status in ('en_vuelo','entregado')
-          and (${route?.blocked_since ?? null}::timestamptz is null or d.first_message_at > ${route?.blocked_since ?? null}::timestamptz)
+          and (${route?.blocked_since ?? null}::timestamptz is null or d.first_message_at > (${route?.blocked_since ?? null}::timestamptz at time zone 'UTC'))
+          and (not ${resume} or (
+            d.snapshot->>'type'='commercial.resume' and d.commercial_trace_generation=${route?.generation ?? null}
+            and exists(select 1 from agent_profile p where p.organization_id=d.organization_id and p.enabled)
+            and exists(select 1 from contact t where t.organization_id=d.organization_id and t.id=${conv.contactId} and not t.ai_paused)
+            and not exists(select 1 from message m where m.organization_id=d.organization_id and m.conversation_id=d.conversation_id
+              and m.scope_kind='commercial' and m.created_at >= (${route?.blocked_since ?? null}::timestamptz at time zone 'UTC')
+              and (m.direction='out' or (m.direction='in' and jsonb_array_length(d.snapshot->'messages')=0)))
+          ))
         for update`);
       if (!source.length) throw new StaleCommercialDispatchError("Despacho de origen no válido o anterior al corte");
       traceGeneration = route ? Number(route.generation) : 0;

@@ -777,4 +777,32 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
       expect(audits!.n).toBe(2);
     } finally { vi.unstubAllEnvs(); }
   }, 30000);
+
+  it("persiste y despacha un mensaje comercial firmado aunque el contacto no tenga demos", async () => {
+    vi.stubEnv("ZERNIO_NEA_DISPATCH_ENABLED", "true");
+    vi.stubEnv("BRAIN_DISPATCH_URL", "http://127.0.0.1:9/vocero/dispatch");
+    try {
+      await sql`insert into agent_profile(id,organization_id,enabled) values('agente-comercial-prueba',${org},true)`;
+      const entrante = evento("Consulta comercial", { phone: "+525511223399", bsuid: null });
+      entrante.conversation.id = "comercial-sin-demo";
+      entrante.message.conversationId = entrante.conversation.id;
+      expect((await enviar(entrante)).status).toBe(200);
+
+      const [guardado] = await sql`select id,status from webhook_event
+        where organization_id=${org} and fuente='zernio_whatsapp' and payload->>'id'=${entrante.id}`;
+      expect(guardado?.status).toBe("pendiente");
+      await procesarEvento(String(guardado!.id));
+
+      const [procesado] = await sql`select status from webhook_event where id=${guardado!.id}`;
+      expect(procesado?.status).toBe("procesado");
+      const [mensaje] = await sql`select m.id,m.conversation_id,m.scope_kind,c.last_inbound_at
+        from message m join conversation c on (c.organization_id,c.id)=(m.organization_id,m.conversation_id)
+        where m.organization_id=${org} and m.wa_message_id=${entrante.message.platformMessageId}`;
+      expect(mensaje?.scope_kind).toBe("commercial");
+      expect(mensaje?.last_inbound_at).toBeTruthy();
+      const despachos = await sql`select id from dispatch where organization_id=${org}
+        and conversation_id=${mensaje!.conversation_id} and scope_kind='commercial' and message_ids ? ${mensaje!.id}`;
+      expect(despachos).toHaveLength(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
 });

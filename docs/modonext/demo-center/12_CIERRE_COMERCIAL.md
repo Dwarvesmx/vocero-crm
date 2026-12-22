@@ -66,3 +66,44 @@ Antes del redeploy manual, verificar el respaldo recuperable de Vocero. La image
 **Verificación focalizada en DEV:** PostgreSQL descartable 4/4, incluido inicio de sesión web con una sola generación, y Nea 5/5 con CRM y modelo simulados. Se probaron la herencia, restricciones del piloto, revocación, cierre, conciliación y restitución. Sin inferencias facturables.
 
 **Etiquetas de la candidata:** `ghcr.io/dwarvesmx/vocero-crm:2.7.0-demo-center.comercial.1` y `ghcr.io/dwarvesmx/nea-agent:2.0.2-demo-center.comercial.1`. Antes de revertir Vocero, revocar desde Demo Center los enlaces automáticos de la candidata que sigan activos. La imagen anterior carece de las nuevas comprobaciones de admisión web.
+
+## 22 de diciembre de 2026 · Recepción comercial de WhatsApp
+
+Health de producción respondió HTTP 200 con commits verificados `8590390` y `beef836`. El portal dinámico de producción respondió HTTP 200 y mostró el catálogo de WhatsApp, cuya consulta usa `demo_space_access`. La vista 0053 está disponible. Falta cotejar el asiento exacto del migrador en PostgreSQL productivo. Coolify Read denegó los logs de ambos servicios. Los tres eventos de las 02:16, 03:51 y 04:09 de Ciudad de México quedan pendientes de correlación con Zernio y la cola.
+
+La comparación con `055d5e0` encontró un `JOIN demo_space_access` añadido al filtro comercial del worker en `resolverIngresoComercialWhatsApp()`. La condición referencia `p`, un alias ausente en esa consulta. PostgreSQL rechaza la sentencia antes de evaluar las filas. El registro de PostgreSQL del caso reproducido en DEV mostró «falta una entrada para la tabla p en la cláusula FROM». Afecta a cualquier entrante comercial de Zernio que llegue a ese worker, incluso en un hilo que nunca haya tenido una demo. El webhook puede quedar guardado y devolver 200. La excepción detiene el worker antes de insertar `message`, actualizar `last_inbound_at` o crear el despacho para Nea. El rechazo ocurre con la vista 0053 instalada. Nea no participa en ese punto del recorrido.
+
+Se retira únicamente el JOIN sobrante del camino comercial. El JOIN legítimo que evalúa la política de una demo activa sigue en su consulta. El filtro comercial continúa comprobando contacto, cuenta, hilo y corte de restitución para rutas con historial demo. Las sesiones bloqueadas no pasan al historial comercial. Sin migración nueva ni cambios en Nea.
+
+### Cotejo productivo de solo lectura
+
+En `psql` de la base de Vocero, sustituir los tres marcadores por los IDs de los eventos `message.received` de Zernio. La consulta solo muestra el estado técnico de los tres turnos y la presencia de la migración. La columna `error_ingesta` es booleana. No se devuelven cuerpos, identificadores ni datos de contacto.
+
+```sql
+BEGIN READ ONLY;
+SELECT to_regclass('public.demo_space_access') IS NOT NULL AS vista_0053,
+       EXISTS (SELECT 1 FROM drizzle.__drizzle_migrations WHERE created_at = 1797790000000) AS migracion_0053;
+
+WITH eventos (hora_cdmx, id_proveedor) AS (
+  VALUES ('02:16', 'ID_ZERNIO_0216'), ('03:51', 'ID_ZERNIO_0351'), ('04:09', 'ID_ZERNIO_0409')
+)
+SELECT e.hora_cdmx, w.status AS webhook, w.attempts, w.payload->>'result' AS resultado_selector,
+       w.last_error = 'No se pudo procesar el evento de Zernio' AS error_ingesta,
+       m.scope_kind AS mensaje, d.status AS despacho, o.status AS salida
+FROM eventos e
+LEFT JOIN webhook_event w ON w.fuente = 'zernio_whatsapp'
+  AND w.payload->>'event' = 'message.received' AND w.payload->>'id' = e.id_proveedor
+  AND w.created_at >= timestamp '2026-12-22 08:00:00'
+  AND w.created_at < timestamp '2026-12-22 11:00:00'
+LEFT JOIN message m ON m.organization_id = w.organization_id
+  AND m.wa_message_id = w.payload->'message'->>'platformMessageId' AND m.direction = 'in'
+LEFT JOIN dispatch d ON d.organization_id = m.organization_id AND d.conversation_id = m.conversation_id
+  AND d.message_ids ? m.id
+LEFT JOIN zernio_whatsapp_outbox o ON o.organization_id = d.organization_id AND o.source_dispatch_id = d.id
+ORDER BY e.hora_cdmx;
+ROLLBACK;
+```
+
+Si urge recuperar el servicio mientras se publica el parche, aplicar la reversión anterior a ambas imágenes y conservar 0053. Revisar primero si quedaron invitaciones web automáticas activas y revocarlas si corresponde. Una vez publicado el parche, actualizar únicamente Vocero si Nea sigue en `beef836`. Los eventos pendientes siguen el mecanismo normal de reintentos. Cualquier evento agotado se debe evaluar individualmente después de verificar el circuito actual. La aceptación requiere un mensaje nuevo real, su entrada en la bandeja y la respuesta de Lukas.
+
+**Verificación focalizada en DEV:** el evento firmado llegó con HTTP 200 y quedó `pendiente` en `8590390`. Con el parche se persistió como comercial, se actualizó `last_inbound_at` y se creó un despacho. Pasaron los cinco casos del circuito aislado de WhatsApp y TypeScript. Candidata para Coolify: `ghcr.io/dwarvesmx/vocero-crm:2.7.0-demo-center.comercial.2`. Aceptación real pendiente.

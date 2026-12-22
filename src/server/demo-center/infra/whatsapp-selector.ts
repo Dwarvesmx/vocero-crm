@@ -259,7 +259,6 @@ export async function resolverIngresoComercialWhatsApp(org: string, cuenta: stri
   const rows = await getSql()`select l.account_ref,l.thread_ref,l.phone_lookup,l.bsuid_lookup,t.wa_identity,
     r.mode,r.blocked_since,clock_timestamp() as now from demo_whatsapp_link l
     join demo_session s on (s.organization_id,s.id)=(l.organization_id,l.external_session_id)
-    join demo_space_access access on (access.organization_id,access.space_id)=(p.organization_id,p.id)
     join conversation c on (c.organization_id,c.id)=(s.organization_id,s.conversation_id)
     join contact t on (t.organization_id,t.id)=(c.organization_id,c.contact_id)
     left join demo_identity_route r on r.organization_id=l.organization_id and r.channel='whatsapp' and r.identity_lookup=l.phone_lookup

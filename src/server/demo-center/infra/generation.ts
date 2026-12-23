@@ -70,7 +70,7 @@ export async function generateExternal(org:string,space:string,session:string,ke
     'No cierres por cancelar un pedido simulado, dar las gracias, preguntar o expresar una intención ambigua. ' +
     'En los demás casos usa accion="responder" y escribe la respuesta natural en respuesta, sin tablas ni encabezados Markdown. ' +
     'Usa el nombre comercial del negocio cuando esté disponible. Aclara el carácter simulado al confirmar una operación, sin repetirlo en cada turno.'});
-  if(messages.reduce((n,m)=>n+Buffer.byteLength(m.content,'utf8')+256,256)+quote.output>quote.context)throw new SimulatorError('context_too_large',422);
+  verificarContextoDemo(messages, quote, Boolean(s.commercial_access), whatsapp ? 3 : 2);
   const idle=s.commercial_access ? null : Math.min(...(s.limits_snapshot as Array<Record<string,unknown>>).map(p=>Number(p.max_idle_seconds)));
   await sql`update demo_session set last_activity_at=clock_timestamp(),idle_deadline=case when not commercial_access then least(expires_at,clock_timestamp()+${idle}::integer*interval '1 second') end where id=${session}`;
   await sql`update demo_usage_operation set status='uncertain',attempted_at=clock_timestamp(),user_text=${text} where id=${op.id}`;

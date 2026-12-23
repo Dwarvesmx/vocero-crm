@@ -41,14 +41,13 @@ export async function resolveExternalSession(org:string,input:ExternalSessionReq
   }
   const policies=await sql`select * from demo_limits_effective where organization_id=${org} and (space_id is null or space_id=${binding.space_id}) order by space_id nulls first for update`;
   if(!policies.some(p=>p.space_id==null))throw new SimulatorError('policy_required');
-  if(policies.some(p=>!p.operational))throw new SimulatorError('policy_required');
   const [prior]=await sql`select * from demo_session where organization_id=${org} and kind='external' and request_key=${input.requestKey}`;
   if(prior&&(prior.conversation_id!==input.conversationId||prior.authorization_id!==binding.authorization_id))throw new SimulatorError('request_conflict');
   if(route){
    if(route.mode!=='demo')throw new SimulatorError('route_blocked');
    const [session]=await sql`select * from demo_session where organization_id=${org} and id=${route.session_id} and kind='external' for update`;
    if(!session||session.authorization_id!==binding.authorization_id||session.conversation_id!==input.conversationId||session.space_id!==binding.space_id||session.route_generation!==route.generation)throw new SimulatorError('request_conflict');
-   if(session.state!=='active'||new Date(session.expires_at)<=now||new Date(session.idle_deadline)<=now){
+   if(session.state!=='active'||(session.expires_at && new Date(session.expires_at)<=now)||(session.idle_deadline && new Date(session.idle_deadline)<=now)){
     await sql`update demo_session set state='expired',ended_at=clock_timestamp() where id=${session.id} and state='active'`;
     await sql`update demo_identity_route set mode='blocked',session_id=null,generation=generation+1,blocked_since=clock_timestamp(),blocked_reason='session_expired' where id=${route.id}`;
     return {denied:true as const};
@@ -60,8 +59,9 @@ export async function resolveExternalSession(org:string,input:ExternalSessionReq
  }).then(result=>{if('denied' in result)throw new SimulatorError('authorization_unavailable',403);return result;});
 }
 
-export async function iniciarSesionWhatsApp(sql:TransactionSql,org:string,input:ExternalSessionRequest,binding:Row,lookup:string,policies:Row[],now:Date,route?:Row){
+export async function iniciarSesionWhatsApp(sql:TransactionSql,org:string,input:ExternalSessionRequest,binding:Row,lookup:string,policies:Row[],now:Date,route?:Row,commercial=false){
   if(!policies.some(p=>p.space_id==null))throw new SimulatorError('policy_required');
+  if(!commercial) {
   for(const p of policies){
    if(!p.operational||Math.min(p.max_duration_seconds,p.max_idle_seconds,p.max_concurrent_sessions,p.max_sessions_started)<=0)throw new SimulatorError('policy_required');
    await comprobarCupoSesion(sql,org,p);
@@ -70,10 +70,12 @@ export async function iniciarSesionWhatsApp(sql:TransactionSql,org:string,input:
     where organization_id=${org} and space_id=${binding.space_id} and id=${binding.authorization_id}`;
   if (!visitor?.phone_lookup) throw new SimulatorError("authorization_unavailable",403);
   await comprobarSesionesVisitante(sql, org, visitor.phone_lookup, policies);
+  }
   const id=randomUUID();const generation=route?Number(route.generation)+1:1;
-  const duration=Math.min(...policies.map(p=>Number(p.max_duration_seconds))),idle=Math.min(...policies.map(p=>Number(p.max_idle_seconds)));
-  const [session]=await sql`insert into demo_session(id,organization_id,space_id,kind,request_key,authorization_id,conversation_id,profile_version_id,route_generation,state,started_at,expires_at,last_activity_at,idle_deadline,limits_snapshot)
-   values(${id},${org},${binding.space_id},'external',${input.requestKey},${binding.authorization_id},${input.conversationId},${binding.current_profile_version_id},${generation},'active',clock_timestamp(),clock_timestamp()+${duration}*interval '1 second',clock_timestamp(),clock_timestamp()+${idle}*interval '1 second',${sql.typed(JSON.stringify(policies),25)}::jsonb) returning *`;
+  const duration=commercial ? null : Math.min(...policies.map(p=>Number(p.max_duration_seconds)));
+  const idle=commercial ? null : Math.min(...policies.map(p=>Number(p.max_idle_seconds)));
+  const [session]=await sql`insert into demo_session(id,organization_id,space_id,kind,request_key,authorization_id,conversation_id,profile_version_id,route_generation,state,started_at,expires_at,last_activity_at,idle_deadline,limits_snapshot,commercial_access)
+   values(${id},${org},${binding.space_id},'external',${input.requestKey},${binding.authorization_id},${input.conversationId},${binding.current_profile_version_id},${generation},'active',clock_timestamp(),clock_timestamp()+${duration}::integer*interval '1 second',clock_timestamp(),clock_timestamp()+${idle}::integer*interval '1 second',${sql.typed(JSON.stringify(commercial ? [] : policies),25)}::jsonb,${commercial}) returning *`;
   if(route)await sql`update demo_identity_route set mode='demo',session_id=${id},generation=${generation},
     blocked_since=null,blocked_reason=null,review_due_at=null where id=${route.id}`;
   else await sql`insert into demo_identity_route(id,organization_id,channel,identity_lookup,mode,session_id,generation) values(${randomUUID()},${org},${input.channel},${lookup},'demo',${id},${generation})`;
@@ -82,4 +84,4 @@ export async function iniciarSesionWhatsApp(sql:TransactionSql,org:string,input:
   await sql`insert into demo_admin_audit(id,organization_id,space_id,actor_user_id,action,target_id,reason_code,request_id,result) values(${key},${org},${binding.space_id},${binding.verified_by},'external_session_started',${id},'verified_binding',${key},'success')`;
   return response(session!);
 }
-function response(s:Record<string,unknown>){return {contractVersion:1,sessionId:s.id,state:s.state,organizationId:s.organization_id,spaceId:s.space_id,conversationId:s.conversation_id,authorizationId:s.authorization_id,profileVersionId:s.profile_version_id,routeGeneration:s.route_generation,expiresAt:new Date(s.expires_at as string).toISOString(),idleDeadline:new Date(s.idle_deadline as string).toISOString()};}
+function response(s:Record<string,unknown>){return {contractVersion:1,sessionId:s.id,state:s.state,organizationId:s.organization_id,spaceId:s.space_id,conversationId:s.conversation_id,authorizationId:s.authorization_id,profileVersionId:s.profile_version_id,routeGeneration:s.route_generation,expiresAt:s.expires_at ? new Date(s.expires_at as string).toISOString() : null,idleDeadline:s.idle_deadline ? new Date(s.idle_deadline as string).toISOString() : null};}

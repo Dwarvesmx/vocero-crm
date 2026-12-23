@@ -19,7 +19,7 @@ async function resolve(sql:ReturnType<typeof getSql>,org:string,session:string,o
   o.id as operation_id,o.response_text,o.status as financial_state
   from demo_session s join demo_authorization a on (a.organization_id,a.space_id,a.id)=(s.organization_id,s.space_id,s.authorization_id)
   join demo_space p on (p.organization_id,p.id)=(s.organization_id,s.space_id)
-    join demo_space_access access on (access.organization_id,access.space_id)=(p.organization_id,p.id)
+    join demo_commercial_access access on (access.organization_id,access.space_id)=(p.organization_id,p.id)
   join demo_identity_route r on r.organization_id=s.organization_id and r.session_id=s.id
   join demo_identity_binding b on (b.organization_id,b.space_id,b.authorization_id,b.identity_lookup)=(s.organization_id,s.space_id,a.id,r.identity_lookup)
   join conversation c on (c.organization_id,c.id)=(s.organization_id,s.conversation_id)
@@ -28,6 +28,7 @@ async function resolve(sql:ReturnType<typeof getSql>,org:string,session:string,o
   where s.organization_id=${org} and s.id=${session} and s.kind='external' and c.channel='whatsapp' and not c.is_test
   and (${canalDemoWhatsApp()} or not exists(select 1 from demo_whatsapp_link l where l.organization_id=s.organization_id and l.external_session_id=s.id))
   and not t.ai_paused
+  and (not s.commercial_access or access.policy='automatic_commercial')
   and not (access.policy='disabled' and exists(
     select 1 from demo_whatsapp_link l join demo_session_event e
       on (e.organization_id,e.space_id,e.session_id)=(l.organization_id,l.space_id,l.web_session_id)
@@ -40,7 +41,7 @@ async function resolve(sql:ReturnType<typeof getSql>,org:string,session:string,o
  const valid=row.financial_state==='settled'&&row.response_text&&row.authorization_state==='active'&&row.space_state==='active'&&row.session_state==='active'
   &&row.binding_state==='verified'&&row.mode==='demo'&&row.generation===row.route_generation&&row.ai_enabled&&!row.handoff_at&&!row.handoff_pending_message_id
   &&row.channel_thread_ref&&row.last_inbound_at&&now-new Date(row.last_inbound_at).getTime()>=0&&now-new Date(row.last_inbound_at).getTime()<86400000
-  &&new Date(row.expires_at).getTime()>now&&new Date(row.idle_deadline).getTime()>now
+  &&(!row.expires_at||new Date(row.expires_at).getTime()>now)&&(!row.idle_deadline||new Date(row.idle_deadline).getTime()>now)
   &&(!row.authorization_expiry||new Date(row.authorization_expiry).getTime()>now)&&(!row.binding_expiry||new Date(row.binding_expiry).getTime()>now)
   &&externalIdentityLookup(org,row.account_ref,row.identity_kind,value)===row.identity_lookup;
  if(!valid)throw new SimulatorError('delivery_unauthorized',403);

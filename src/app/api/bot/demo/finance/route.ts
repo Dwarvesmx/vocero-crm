@@ -28,7 +28,7 @@ export async function POST(req:Request){
    }
    const [valid]=await sql`select s.id from demo_session s join demo_authorization a on a.id=s.authorization_id and a.organization_id=s.organization_id
     join demo_identity_route r on r.session_id=s.id and r.organization_id=s.organization_id and r.mode='demo' and r.generation=s.route_generation
-    where s.id=${s.id} and s.state='active' and s.expires_at>clock_timestamp() and s.idle_deadline>clock_timestamp() and a.state='active' and (a.expires_at is null or a.expires_at>clock_timestamp()) and exists(select 1 from demo_identity_binding b where b.organization_id=s.organization_id and b.space_id=s.space_id and b.authorization_id=a.id and b.identity_lookup=r.identity_lookup and b.state='verified' and (b.expires_at is null or b.expires_at>clock_timestamp()))`;
+    where s.id=${s.id} and s.state='active' and (least(s.expires_at,s.idle_deadline)>clock_timestamp()) is not false and a.state='active' and (a.expires_at is null or a.expires_at>clock_timestamp()) and exists(select 1 from demo_identity_binding b where b.organization_id=s.organization_id and b.space_id=s.space_id and b.authorization_id=a.id and b.identity_lookup=r.identity_lookup and b.state='verified' and (b.expires_at is null or b.expires_at>clock_timestamp()))`;
    if(!valid)throw new SimulatorError('authorization_unavailable',403);
    if(!op)await realDemoSend(actor,{spaceId:b.spaceId,sessionId:b.sessionId,requestKey:b.operationKey,text:b.inputDigest},await configuredDemoProvider(org!),true,true);
   }else if(b.action!=='query'){

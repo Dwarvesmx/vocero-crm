@@ -61,7 +61,7 @@ export async function autorizarAvisoDemo(sql: TransactionSql, id: string) {
       and j.request_key='demo-notice:'||s.id||':'||(e.metadata->>'kind')
       and (e.metadata->>'inboundAt')::timestamptz between clock_timestamp()-interval '24 hours' and clock_timestamp()
       and ((e.metadata->>'kind'='started' and r.mode='demo' and r.session_id=s.id and r.generation=s.route_generation
-        and s.state='active' and p.status='active' and least(s.expires_at,s.idle_deadline)>clock_timestamp()
+        and s.state='active' and p.status='active' and (least(s.expires_at,s.idle_deadline)>clock_timestamp()) is not false
         and (a.expires_at is null or a.expires_at>clock_timestamp()) and (b.expires_at is null or b.expires_at>clock_timestamp()))
         or (e.metadata->>'kind'='ended' and s.state in ('closed','expired') and r.mode='blocked'
           and r.generation=s.route_generation+1 and r.blocked_reason in ('prospect_finished','session_deadline','inbound_quota','generation_quota')))

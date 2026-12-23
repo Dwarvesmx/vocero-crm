@@ -128,3 +128,44 @@ El propietario reportó restablecida la recepción tras reconectar Zernio con Me
 **Pruebas locales focalizadas.** Vocero 5/5 en PostgreSQL descartable y Nea 9/9 con CRM y modelo simulados. Se comprobó aceptación natural, rechazo de despachos antiguos y repetidos, cierre natural con liquidación, conservación de cuarentena incierta, reanudación con y sin mensajes y ausencia de generación para una ruta obsoleta. Sin pruebas facturables nuevas.
 
 **Tags de la candidata.** `ghcr.io/dwarvesmx/vocero-crm:2.7.0-demo-center.comercial.3` y `ghcr.io/dwarvesmx/nea-agent:2.0.2-demo-center.comercial.2`. Aceptación real pendiente para esta pareja.
+
+## Presupuesto global para la operación comercial ordinaria
+
+La migración aditiva 0054 crea una vista para el flujo comercial y conserva la vista 0053 para reversión. Un espacio activo con perfil publicado aparece por defecto en el catálogo de Lukas. Las selecciones explícitas de modo privado o deshabilitado conservan su efecto. La política general de presupuesto determina si la ejecución está disponible. La publicación permanece visible cuando esa política se pausa.
+
+Las nuevas sesiones comerciales web y WhatsApp usan únicamente el saldo global autorizado. Se conservan el periodo de ese saldo, las reservas previas, los importes liquidados y las operaciones inciertas. Los límites históricos de espacio, visitante, sesión, mensajes, llamadas, concurrencia, duración e inactividad se omiten en el acceso comercial. Las excepciones de presupuesto no se suman al saldo comercial. Las modalidades privadas y el simulador conservan las reglas anteriores.
+
+El vínculo firmado o el enlace privado autorizan el acceso. Se respetan los bloqueos expresos, la revocación, la pausa de atención humana y el aislamiento entre sesiones. Las invitaciones conservan su caducidad de seguridad. Una sesión comercial iniciada tiene fechas de vencimiento nulas. Se mantiene la ventana de envío de WhatsApp y el contexto físico del modelo. El historial de generación conserva instrucciones, conocimiento del espacio y mensaje actual, recortando los turnos más antiguos al alcanzar la capacidad del proveedor.
+
+### Casa Horizonte · 06:04 CDMX del 22 de diciembre
+
+El propietario confirma espacio activo, perfil publicado y conocimiento autorizado de Amarea Narella, con información técnica, preguntas frecuentes, terrenos de referencia y promociones de diciembre. La intervención conserva esos registros. La plantilla ficticia de DEV es evidencia del aislamiento de la infraestructura y queda fuera de los datos de producción.
+
+Health devolvió commits verificados `3e5b228` y `beef836` al investigar. Coolify Read rechazó las lecturas de logs. En 0053, la vista anterior podía excluir Casa Horizonte por política, monto global, política particular o ausencia de presupuesto por sesión. La ruta de oferta aplicaba además elegibilidad y límites por visitante. La causa concreta del turno sigue pendiente hasta cotejar el ID de Zernio y el resultado de `offer_demo`. Esta consulta de solo lectura distingue el estado efectivo actual de 0053, con independencia de lo que ocurrió a las 06:04. Ejecutarla en el PostgreSQL de Vocero.
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SELECT p.status AS espacio, v.id IS NOT NULL AS perfil_publicado,
+       a.policy AS politica_0053, a.ready AS disponible_0053,
+       g.operational AS politica_global_vigente, g.budget_micro_usd > 0 AS presupuesto_global_positivo,
+       s.id IS NOT NULL AS politica_particular, s.operational AS politica_particular_vigente,
+       COALESCE(s.session_budget_micro_usd, g.session_budget_micro_usd, 0) > 0 AS presupuesto_por_sesion_0053
+FROM demo_space p
+JOIN demo_space_access a ON (a.organization_id,a.space_id)=(p.organization_id,p.id)
+LEFT JOIN demo_profile_version v ON (v.organization_id,v.space_id,v.id)=(p.organization_id,p.id,p.current_profile_version_id)
+LEFT JOIN demo_limits_effective g ON g.organization_id=p.organization_id AND g.space_id IS NULL
+LEFT JOIN demo_limits_effective s ON s.organization_id=p.organization_id AND s.space_id=p.id
+WHERE lower(p.commercial_name)='casa horizonte' OR lower(p.name)='casa horizonte';
+ROLLBACK;
+```
+
+### Despliegue manual y reversión
+
+Actualizar primero Nea para que acepte las fechas nulas y luego Vocero mediante su despliegue normal, que ejecuta 0054. Registrar las referencias de imagen ejecutadas antes del cambio. La migración no cambia montos ni datos de los espacios. La aceptación real debe probar Casa Horizonte con su conocimiento de Amarea Narella y debe comprobar oferta, aceptación y retorno posterior a Lukas.
+
+Para revertir a una versión anterior, cerrar primero las sesiones comerciales activas sin vencimiento desde la versión compatible y dejar que finalice la conciliación. Comprobar igualmente las invitaciones automáticas nuevas que sigan pendientes y revocarlas si corresponde. Revertir Vocero primero y Nea después. Mantener 0054 y el historial. Las versiones anteriores conservan la vista 0053, pero su contrato de sesión requería fechas.
+
+**Verificación en DEV.** PostgreSQL aislado 5/5, Nea 20/20 y TypeScript aprobado. Se comprobó que el mismo visitante genera en dos espacios, incluido uno nuevo sin política ni registro individual, con cuotas particulares en cero. Una reducción del saldo global de la base de prueba bloqueó el siguiente consumo. El circuito firmado de WhatsApp con Nea verificó sesión comercial sin fechas y el retorno conversacional acreditado. Sin inferencias facturables.
+
+**Tags de la candidata.** `ghcr.io/dwarvesmx/vocero-crm:2.7.0-demo-center.comercial.4` y `ghcr.io/dwarvesmx/nea-agent:2.0.2-demo-center.comercial.3`.

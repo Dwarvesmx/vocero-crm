@@ -165,13 +165,13 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
             <label className="block">Color de identidad<input className="ml-2" name="color" type="color" defaultValue={color} /></label>
             <label className="block">Acceso conversacional de prospectos
               <select name="demoPolicy" className={inputStyle} defaultValue={(space?.visualIdentity as {demoPolicy?:string} | undefined)?.demoPolicy ?? ""}>
-                <option value="">Heredar política global</option>
+                <option value="">Comercial automático por defecto</option>
                 <option value="disabled">Deshabilitado</option>
                 <option value="supervised">Supervisado: autorización administrativa previa</option>
-                <option value="automatic">Piloto restringido</option>
-                <option value="automatic_commercial">Automático para prospectos elegibles</option>
+                <option value="automatic">Piloto privado</option>
+                <option value="automatic_commercial">Comercial automático</option>
               </select>
-              <span className="block text-sm text-muted-foreground">Los límites, presupuestos, revocaciones y cuarentenas siguen vigentes.</span>
+              <span className="block text-sm text-muted-foreground">El acceso comercial usa el presupuesto global y respeta las revocaciones. Las modalidades privadas conservan sus condiciones.</span>
             </label>
           </div>
           <button className={buttonStyle} disabled={busy}>Guardar espacio</button>
@@ -229,7 +229,7 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
             } }, !space, event.currentTarget);
           }}>
             <h2 className="font-semibold">{space ? "Límites del espacio" : "Límites globales de Demo Center"}</h2>
-            <p className="text-sm text-muted-foreground">Las cuotas y los presupuestos se renuevan por calendario UTC mientras la política esté habilitada. Los espacios heredan los límites globales. Si configuras límites del espacio, se aplican también.</p>
+            <p className="text-sm text-muted-foreground">Las cuotas y los presupuestos se renuevan por calendario UTC mientras la política esté habilitada. El acceso comercial usa únicamente el presupuesto global. Los límites particulares se aplican a modalidades privadas y al simulador.</p>
             <div className="grid gap-2 sm:grid-cols-2">
               {limitCounters.map(([key, label]) => <label key={key}>{label}<input className={inputStyle} name={key}
                 type="number" required min={0} step="any" max={key === "maxDurationSeconds" || key === "maxIdleSeconds" ? 35791394 : 2147483647} defaultValue={(policy?.[key] ?? 0) / (key === "maxDurationSeconds" || key === "maxIdleSeconds" ? 60 : 1)} /></label>)}
@@ -241,10 +241,8 @@ export function DemoCenterAdmin({ spaces, detail, globalPolicy, exceptions, know
                 {periods.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
             </div>
             {!space && <label>Acceso por defecto para espacios publicados<select className={inputStyle} name="conversationalPolicy"
-              defaultValue={globalPolicy?.conversationalPolicy ?? "supervised"}>
-              <option value="supervised">Acceso privado con autorización</option>
+              defaultValue={globalPolicy?.conversationalPolicy === "disabled" ? "disabled" : "automatic_commercial"}>
               <option value="automatic_commercial">Automático para prospectos elegibles</option>
-              <option value="automatic">Piloto restringido</option>
               <option value="disabled">Deshabilitado</option>
             </select></label>}
             <details>

@@ -379,6 +379,13 @@
       "when": 1797790000000,
       "tag": "0053_demo_acceso_heredado",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797950000000,
+      "tag": "0054_demo_comercial_presupuesto_global",
+      "breakpoints": true
     }
   ]
 }

@@ -45,13 +45,13 @@ export async function estadoVinculoWhatsApp(org: string, webId: string) {
       when s.id is not null and (r.id is null or a.state<>'active') then 'revoked'
       when s.id is not null then 'linked'
       when l.expires_at<=clock_timestamp() then 'expired' else 'pending' end as state,
-    coalesce(least(s.expires_at,s.idle_deadline), l.expires_at) as expires_at
+    case when s.id is not null then least(s.expires_at,s.idle_deadline) else l.expires_at end as expires_at
     from demo_whatsapp_link l join demo_space p on (p.organization_id,p.id)=(l.organization_id,l.space_id)
     left join demo_session s on (s.organization_id,s.id)=(l.organization_id,l.external_session_id)
     left join demo_identity_route r on r.organization_id=s.organization_id and r.session_id=s.id and r.mode='demo' and r.generation=s.route_generation
     left join demo_authorization a on (a.organization_id,a.space_id,a.id)=(s.organization_id,s.space_id,s.authorization_id)
     where l.organization_id=${org} and l.web_session_id=${webId}`;
-  return link ? { state: String(link.state), expiresAt: new Date(link.expires_at).toISOString() } : null;
+  return link ? { state: String(link.state), expiresAt: link.expires_at ? new Date(link.expires_at).toISOString() : undefined } : null;
 }
 
 export async function bloquearRutaWhatsApp(sql: TransactionSql, org: string, lookup: string, session: string, estado: string, motivo: string) {

@@ -11,6 +11,7 @@ import { externalIdentityLookup, iniciarSesionWhatsApp } from "./external-sessio
 import { bloquearRutaWhatsApp, canalDemoWhatsApp, hashCodigo, invalidarPendientesWhatsApp } from "./whatsapp-link";
 import { canalConversacional, consentimientoDemo, finDemo, ofertaAceptada } from "./whatsapp-offer";
 import { encolarAvisoDemo } from "./whatsapp-notice";
+import { revocacionComercial } from "./visitor-limits";
 import { SimulatorError } from "./simulator";
 
 function identidad(org: string, cuenta: string, evento: EventoWhatsAppZernio) {
@@ -36,7 +37,7 @@ async function asignar(sql: TransactionSql, org: string, cuenta: string, evento:
   if (!canalDemoWhatsApp() || !permiteDespachoWhatsAppZernio(evento) || !persona.phone || !persona.lookup || !challengeHash) return;
   await sql`select id from organization where id=${org} for update`;
   const hilo = evento.conversation.id;
-  const [link] = await sql`select l.*,s.actor_user_id,s.profile_version_id,p.current_profile_version_id
+  const [link] = await sql`select l.*,s.actor_user_id,s.commercial_access,s.profile_version_id,p.current_profile_version_id
     from demo_whatsapp_link l join demo_session s on (s.organization_id,s.space_id,s.id)=(l.organization_id,l.space_id,l.web_session_id)
     join demo_space p on (p.organization_id,p.id)=(l.organization_id,l.space_id)
     where l.organization_id=${org} and l.account_ref=${cuenta} and l.challenge_hash=${challengeHash}
@@ -88,25 +89,27 @@ async function asignar(sql: TransactionSql, org: string, cuenta: string, evento:
   }
   const phoneHash = createHmac("sha256", Buffer.from(getEnv().ENCRYPTION_KEY, "base64"))
     .update(JSON.stringify(["demo-phone:v1", org, persona.phone])).digest("hex");
+  const commercial = oferta ? oferta.metadata.commercial === true : Boolean(link.commercial_access);
+  if (commercial && await revocacionComercial(sql,org,link.space_id,phoneHash)) throw new SimulatorError("authorization_unavailable",403);
   const [pilotBlock] = await sql`select 1 from demo_pilot_participant where organization_id=${org}
     and space_id=${link.space_id} and channel='whatsapp' and phone_lookup=${phoneHash}
-    and (state='blocked' or expires_at<=statement_timestamp())`;
+    and (state='blocked' or (not ${commercial} and expires_at<=statement_timestamp()))`;
   if (pilotBlock) throw new SimulatorError("authorization_unavailable", 403);
   let [existente] = await sql`select * from demo_authorization where organization_id=${org} and space_id=${link.space_id}
     and channel='whatsapp' and phone_lookup=${phoneHash} and state='active' for update`;
   // Una autorización revocada por el operador no se usa. Una invitación nueva es una autorización explícita distinta.
-  if (existente?.expires_at && +new Date(existente.expires_at) <= +ahora) {
-    if (!oferta) throw new SimulatorError("authorization_expired");
+  if (existente?.expires_at && (commercial || +new Date(existente.expires_at) <= +ahora)) {
+    if (!oferta && !commercial) throw new SimulatorError("authorization_expired");
     await sql`update demo_authorization set state='revoked',version=version+1 where organization_id=${org} and id=${existente.id}`;
     existente = undefined;
   }
-  const politicas = await sql`select * from demo_limits_effective where organization_id=${org} and (space_id is null or space_id=${link.space_id})
+  const politicas = await sql`select * from demo_limits_effective where organization_id=${org} and (space_id is null or (not ${commercial} and space_id=${link.space_id}))
     order by space_id nulls first for update`;
-  if (!politicas.some(p => p.space_id == null) || politicas.some(p => !p.operational || p.max_duration_seconds <= 0)) {
+  if (!politicas.some(p => p.space_id == null) || politicas.some(p => !p.operational || (commercial ? BigInt(p.budget_micro_usd) <= 0n : p.max_duration_seconds <= 0))) {
     throw new SimulatorError("policy_required");
   }
   const duration = Math.min(...politicas.map(p => Number(p.max_duration_seconds)));
-  const bindingExpiry = new Date(+ahora + duration * 1000).toISOString();
+  const bindingExpiry = commercial ? null : new Date(+ahora + duration * 1000).toISOString();
   const autorizacion = String(existente?.id ?? randomUUID());
   if (!existente) await sql`insert into demo_authorization(id,organization_id,space_id,canonical_phone,phone_lookup,phone_suffix,created_by,expires_at)
     values(${autorizacion},${org},${link.space_id},${sql.typed(JSON.stringify(encryptSecret(persona.phone)),25)}::jsonb,${phoneHash},
@@ -122,7 +125,7 @@ async function asignar(sql: TransactionSql, org: string, cuenta: string, evento:
     contractVersion: 1, organizationId: org, conversationId: conv.id, accountRef: cuenta,
     channel: "whatsapp", identity: { kind: "phone", value: persona.phone }, requestKey: "wa-link:" + link.id,
   }, { authorization_id: autorizacion, space_id: link.space_id, current_profile_version_id: link.current_profile_version_id,
-    verified_by: link.actor_user_id }, persona.lookup, politicas, ahora, ruta);
+    verified_by: link.actor_user_id }, persona.lookup, politicas, ahora, ruta, commercial);
   await sql`update demo_whatsapp_link set external_session_id=${String(sesion.sessionId)},thread_ref=${hilo},
     bsuid_lookup=${persona.alias ?? anteriores.find(l => l.bsuid_lookup)?.bsuid_lookup ?? null},
     linked_at=clock_timestamp() where id=${link.id}`;
@@ -196,7 +199,7 @@ async function seleccionar(sql: TransactionSql, org: string, cuenta: string, eve
   const [s] = await sql`select s.*,l.linked_at,b.expires_at as binding_expiry,a.expires_at as auth_expiry,
     a.state as auth_state,p.status as space_state,
     c.ai_enabled and not t.ai_paused and c.handoff_at is null and c.handoff_pending_message_id is null as ai_available,
-    not (access.policy='disabled' and exists(
+    (not s.commercial_access or access.policy='automatic_commercial') and not (access.policy='disabled' and exists(
       select 1 from demo_session_event e where e.organization_id=s.organization_id
         and e.space_id=s.space_id and e.session_id=l.web_session_id and e.type='whatsapp_demo_offered'
     )) as policy_available
@@ -204,7 +207,7 @@ async function seleccionar(sql: TransactionSql, org: string, cuenta: string, eve
     join demo_authorization a on (a.organization_id,a.space_id,a.id)=(s.organization_id,s.space_id,s.authorization_id)
     join demo_identity_binding b on (b.organization_id,b.space_id,b.authorization_id)=(s.organization_id,s.space_id,a.id)
     join demo_space p on (p.organization_id,p.id)=(s.organization_id,s.space_id)
-    join demo_space_access access on (access.organization_id,access.space_id)=(p.organization_id,p.id)
+    join demo_commercial_access access on (access.organization_id,access.space_id)=(p.organization_id,p.id)
     join conversation c on (c.organization_id,c.id)=(s.organization_id,s.conversation_id)
     join contact t on (t.organization_id,t.id)=(c.organization_id,c.contact_id)
     where s.organization_id=${org} and s.id=${r.session_id} and s.conversation_id=${link.conversation_id}
@@ -213,7 +216,7 @@ async function seleccionar(sql: TransactionSql, org: string, cuenta: string, eve
   const vigente = s && s.state === "active" && s.auth_state === "active" && s.space_state === "active" && s.ai_available && s.policy_available &&
     [s.expires_at,s.idle_deadline,s.binding_expiry,s.auth_expiry].every(d => !d || +new Date(d) > +ahora);
   if (!vigente || !canalDemoWhatsApp()) {
-    const expired = s?.state === "active" && [s.expires_at, s.idle_deadline].some(d => +new Date(d) <= +ahora);
+    const expired = s?.state === "active" && [s.expires_at, s.idle_deadline].some(d => d != null && +new Date(d) <= +ahora);
     await bloquearRutaWhatsApp(sql, org, link.phone_lookup, r.session_id, expired ? "expired" : "revoked",
       expired ? "session_deadline" : "authorization_or_channel_unavailable");
     if (expired && canalConversacional() && permiteDespachoWhatsAppZernio(evento) && posteriorAlCorte(evento.message.sentAt, new Date(s.linked_at), ahora)) {
@@ -231,6 +234,10 @@ async function seleccionar(sql: TransactionSql, org: string, cuenta: string, eve
     await bloquearRutaWhatsApp(sql, org, link.phone_lookup, s.id, "closed", "prospect_finished");
     await encolarAvisoDemo(sql, org, s.id, cuenta, hilo, "ended", evento.message.sentAt);
     return "demo_finished";
+  }
+  if (s.commercial_access) {
+    await encolar(sql, org, evento, link.conversation_id, s);
+    return "demo";
   }
   const politicas = await sql`select * from demo_limits_effective where organization_id=${org} and (space_id is null or space_id=${s.space_id})`;
   const snapshot = s.limits_snapshot as Row[];

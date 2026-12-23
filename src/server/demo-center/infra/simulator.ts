@@ -54,7 +54,7 @@ export async function comprobarCupoSesion(sql: TransactionSql, org: string, poli
   }
 }
 
-export async function simulatorCommand(actor: AdminActor, command: SimulatorCommand, web?: { tokenHash: string; offerOnly?: boolean; visitorLookup?: string }, transaction?: import("postgres").TransactionSql) {
+export async function simulatorCommand(actor: AdminActor, command: SimulatorCommand, web?: { tokenHash: string; offerOnly?: boolean; visitorLookup?: string; commercial?: boolean }, transaction?: import("postgres").TransactionSql) {
   if (web && (command.action === "send" || (command.action === "start" && !web.tokenHash))) {
     throw new SimulatorError("invalid", 422);
   }
@@ -105,13 +105,14 @@ export async function simulatorCommand(actor: AdminActor, command: SimulatorComm
     if (session && (session.state !== "active" || new Date(session.expires_at) <= now || new Date(session.idle_deadline) <= now)) {
       throw new SimulatorError("session_unavailable");
     }
+    const commercial = Boolean(web?.commercial);
     const policies = await sql`select * from demo_limits_effective where organization_id=${org}
-      and (space_id is null or space_id=${command.spaceId}) order by space_id nulls first for update`;
+      and (space_id is null or (not ${commercial} and space_id=${command.spaceId})) order by space_id nulls first for update`;
     if (!policies.some(p => p.space_id == null)) throw new SimulatorError("policy_required");
     const fields = ["max_duration_seconds","max_idle_seconds","max_concurrent_sessions","max_sessions_started","max_inbound_messages","max_assistant_responses","max_provider_calls"];
     for (const policy of policies) {
       if (!policy.operational ||
-          fields.some(field => Number(policy[field]) <= 0)) throw new SimulatorError("policy_required");
+          (!commercial && fields.some(field => Number(policy[field]) <= 0))) throw new SimulatorError("policy_required");
       const scope = policy.space_id;
       if (command.action === "start" && !web) await comprobarCupoSesion(sql, org, policy);
       if (command.action === "send") {
@@ -125,17 +126,17 @@ export async function simulatorCommand(actor: AdminActor, command: SimulatorComm
     }
     if (command.action === "start") {
       if (web && (!policies.every(p => BigInt(p.budget_micro_usd) > 0n) ||
-          !policies.some(p => p.session_budget_micro_usd != null) ||
-          policies.some(p => p.session_budget_micro_usd != null && BigInt(p.session_budget_micro_usd) <= 0n))) {
+          (!commercial && (!policies.some(p => p.session_budget_micro_usd != null) ||
+          policies.some(p => p.session_budget_micro_usd != null && BigInt(p.session_budget_micro_usd) <= 0n))))) {
         throw new SimulatorError("session_budget_required");
       }
       const id = randomUUID();
       const duration = web ? (web.offerOnly ? 300 : 86400) : Math.min(...policies.map(p => Number(p.max_duration_seconds)));
       const idle = web ? duration : Math.min(...policies.map(p => Number(p.max_idle_seconds)));
       const snapshot = sql.typed(JSON.stringify(Array.from(policies)), 25);
-      await sql`insert into demo_session(id,organization_id,space_id,kind,actor_user_id,request_key,web_token_hash,invitation_pending,visitor_lookup,profile_version_id,
+      await sql`insert into demo_session(id,organization_id,space_id,kind,actor_user_id,request_key,web_token_hash,invitation_pending,commercial_access,visitor_lookup,profile_version_id,
         route_generation,state,started_at,expires_at,last_activity_at,idle_deadline,limits_snapshot)
-        values(${id},${org},${command.spaceId},${kind},${actor.userId},${command.requestKey},${web?.tokenHash ?? null},${!!web},${web?.visitorLookup ?? null},${space.current_profile_version_id},
+        values(${id},${org},${command.spaceId},${kind},${actor.userId},${command.requestKey},${web?.tokenHash ?? null},${!!web},${commercial},${web?.visitorLookup ?? null},${space.current_profile_version_id},
         ${space.generation},'active',clock_timestamp(),clock_timestamp()+${duration}*interval '1 second',clock_timestamp(),clock_timestamp()+${idle}*interval '1 second',${snapshot}::jsonb)`;
       await audit(web ? "web_demo_invited" : "simulation_started", id);
       return { id };

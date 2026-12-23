@@ -34,7 +34,7 @@ type Demo = {
   assistant: string;
   greeting: string;
   state: string;
-  deadline: string; invitationPending?: boolean;
+  deadline: string | null; invitationPending?: boolean;
   operation?: string;
   whatsapp?: { state: string; expiresAt?: string };
   turns: { id: string; question: string; answer: string }[];
@@ -212,7 +212,7 @@ function Conversacion({ token, data, contacto, actualizar, volver }: {
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 id={id + "-titulo"} className="text-xl font-bold">{data.assistant} · {data.name}</h2>
-        <p className="mt-1 text-sm text-muted-foreground">{estados[data.state] ?? data.state}{data.state === "active" && <> · {data.invitationPending ? "Invitación válida hasta " : "Sesión activa hasta " }<time dateTime={data.deadline}>{new Date(data.deadline).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></>}</p>
+        <p className="mt-1 text-sm text-muted-foreground">{estados[data.state] ?? data.state}{data.state === "active" && data.deadline && <> · {data.invitationPending ? "Invitación válida hasta " : "Sesión activa hasta " }<time dateTime={data.deadline}>{new Date(data.deadline).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></>}</p>
       </div>
       <button type="button" className={secundario} onClick={volver} disabled={ocupado}>Volver a demos</button>
     </div>

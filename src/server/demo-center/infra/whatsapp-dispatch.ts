@@ -20,14 +20,14 @@ export async function construirDespachoWhatsAppDemo(fila: FilaDespacho) {
     join zernio_whatsapp_credentials cred on cred.organization_id=s.organization_id and cred.account_ref=l.account_ref and cred.enabled
     where s.organization_id=${fila.organizationId} and s.conversation_id=${fila.conversationId} and s.id=${fila.demoSessionId}
     and s.kind='external' and s.route_generation=${fila.routeGeneration} and s.state='active' and p.status='active'
-    and least(s.expires_at,s.idle_deadline,a.expires_at,b.expires_at)>clock_timestamp()
+    and (least(s.expires_at,s.idle_deadline,a.expires_at,b.expires_at)>clock_timestamp()) is not false
     and a.state='active' and b.state='verified' and b.account_ref=l.account_ref
     and m.id=${fila.messageIds[0]!} and m.scope_kind='demo' and m.route_generation=s.route_generation and m.direction='in'
     and m.type='text' and m.wa_timestamp>clock_timestamp()-interval '24 hours'
     and not t.ai_paused and c.channel_thread_ref=l.thread_ref and c.ai_enabled and not c.is_test and c.handoff_at is null and c.handoff_pending_message_id is null`;
   if (!r || !r.text || externalIdentityLookup(fila.organizationId,r.account_ref,"phone",r.wa_identity) !== r.phone_lookup) return null;
-  const expiracion = new Date(r.expires_at).toISOString();
   const envio = new Date(r.wa_timestamp);
+  const expiracion = r.expires_at ? new Date(r.expires_at).toISOString() : new Date(+envio + 86400000).toISOString();
   const base = armarEvento({
     dispatchId: fila.id, organization: { id: fila.organizationId, slug: r.slug },
     conversation: { id: fila.conversationId, channel: "whatsapp", aiEnabled: true,

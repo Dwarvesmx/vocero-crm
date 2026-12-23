@@ -6,7 +6,7 @@ import { permiteDespachoWhatsAppZernio, type EventoWhatsAppZernio } from "@/serv
 import { posteriorAlCorte, telefonoWhatsApp } from "../domain/whatsapp";
 import { externalIdentityLookup } from "./external-session";
 import { configuredDemoProvider } from "./finance";
-import { comprobarSesionesVisitante } from "./visitor-limits";
+import { comprobarSesionesVisitante, revocacionComercial } from "./visitor-limits";
 import { SimulatorError, simulatorCommand } from "./simulator";
 import { canalDemoWhatsApp, hashCodigo } from "./whatsapp-link";
 
@@ -23,6 +23,9 @@ const clave = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toL
 
 // El valor histórico "automatic" conserva el alcance piloto al actualizar la aplicación.
 async function permisoConversacional(sql: TransactionSql, org: string, space: string, phoneHash: string, policy: unknown) {
+  if (policy === "automatic_commercial") {
+    return await revocacionComercial(sql,org,space,phoneHash) ? null : { automatic:true, authorizationId:null, commercial:true };
+  }
   const [access] = await sql`select
     (select case when state='allowed' and expires_at<=statement_timestamp() then 'expired' else state end
       from demo_pilot_participant where organization_id=${org} and space_id=${space}
@@ -31,7 +34,7 @@ async function permisoConversacional(sql: TransactionSql, org: string, space: st
       and channel='whatsapp' and phone_lookup=${phoneHash} and state='active'
       and (expires_at is null or expires_at>clock_timestamp())) as authorization_id`;
   if (!access || access.pilot === "blocked" || access.pilot === "expired" || policy === "disabled") return null;
-  const automatic = policy === "automatic_commercial" || policy === "automatic";
+  const automatic = policy === "automatic";
   const single = process.env.DEMO_CONVERSATIONAL_SINGLE_PARTICIPANT === "true";
   if ((policy === "automatic" || (automatic && single)) && access.pilot !== "allowed") return null;
   if (single) {
@@ -48,7 +51,7 @@ async function permisoConversacional(sql: TransactionSql, org: string, space: st
     }
   }
   if (!automatic && !access.authorization_id) return null;
-  return { automatic, authorizationId: access.authorization_id as string | null };
+  return { automatic, commercial:false, authorizationId: access.authorization_id as string | null };
 }
 
 export async function ofrecerDemoWhatsApp(org: string, conversation: string, dispatch: string, sector?: string, webOrigin?: string) {
@@ -79,12 +82,12 @@ export async function ofrecerDemoWhatsApp(org: string, conversation: string, dis
     const lookup = externalIdentityLookup(org, account, "phone", phone);
     const [route] = await sql`select mode from demo_identity_route where organization_id=${org} and channel='whatsapp' and identity_lookup=${lookup}`;
     if (route && route.mode !== "commercial") throw new SimulatorError("thread_unavailable");
-    const available = await sql`select p.id,p.name,p.commercial_name,p.sector,a.policy,v.name as assistant,v.created_by
+    const available = await sql`select p.id,p.name,p.commercial_name,p.sector,a.policy,a.ready,v.name as assistant,v.created_by
       from demo_space p join demo_profile_version v on (v.organization_id,v.space_id,v.id)=(p.organization_id,p.id,p.current_profile_version_id)
       join member u on u.organization_id=p.organization_id and u.user_id=v.created_by and u.role in ('owner','admin')
-      join demo_space_access a on (a.organization_id,a.space_id)=(p.organization_id,p.id)
-      where p.organization_id=${org} and p.status='active' and a.policy <> 'disabled' and a.ready
-      and (${!webOrigin} or (a.policy='automatic_commercial' and ${process.env.DEMO_CONVERSATIONAL_SINGLE_PARTICIPANT !== "true"})) order by p.name`;
+      join demo_commercial_access a on (a.organization_id,a.space_id)=(p.organization_id,p.id)
+      where p.organization_id=${org} and p.status='active' and a.policy <> 'disabled'
+      and (${!webOrigin} or a.policy='automatic_commercial') order by p.name`;
     const phoneHash = createHmac("sha256", Buffer.from(getEnv().ENCRYPTION_KEY, "base64"))
       .update(JSON.stringify(["demo-phone:v1", org, phone])).digest("hex");
     const eligible = [];
@@ -103,26 +106,27 @@ export async function ofrecerDemoWhatsApp(org: string, conversation: string, dis
       })) };
     }
     const { space: p, permission } = matches[0]!;
+    if (!p.ready) throw new SimulatorError("policy_required");
 
     const caps = await sql`select * from demo_limits_effective
-      where organization_id=${org} and (space_id is null or space_id=${p.id}) and operational for update`;
+      where organization_id=${org} and (space_id is null or (not ${permission.commercial} and space_id=${p.id})) and operational for update`;
     if (!caps.some(p => p.space_id == null)) throw new SimulatorError("policy_required");
-    await comprobarSesionesVisitante(sql, org, phoneHash, caps);
+    if (!permission.commercial) await comprobarSesionesVisitante(sql, org, phoneHash, caps);
 
     if (webOrigin) {
-      const identityScope = hashCodigo(JSON.stringify([account,thread,conversation])).slice(0,32);
+      const identityScope = hashCodigo(JSON.stringify([account,thread,conversation,p.id])).slice(0,32);
       const keyPrefix = "web-offer:" + identityScope + ":";
       const dispatchKey = keyPrefix + hashCodigo(dispatch);
       const [issued] = await sql`select request_key from demo_session
         where organization_id=${org} and space_id=${p.id} and kind='web' and visitor_lookup=${phoneHash}
           and starts_with(request_key,${keyPrefix}) and (request_key=${dispatchKey}
-            or (state='active' and least(expires_at,idle_deadline)>clock_timestamp()))
+            or (state='active' and (least(expires_at,idle_deadline)>clock_timestamp()) is not false))
         order by started_at desc limit 1`;
       const requestKey = String(issued?.request_key ?? dispatchKey);
       const token = createHmac("sha256", Buffer.from(getEnv().ENCRYPTION_KEY, "base64"))
         .update(JSON.stringify(["demo-web-invite:v1",org,p.id,account,thread,phoneHash,requestKey])).digest("base64url");
       if (!issued) await simulatorCommand({ organizationId: org, userId: String(p.created_by) },
-        { action: "start", spaceId: String(p.id), requestKey }, { tokenHash: hashCodigo(token), visitorLookup: phoneHash }, sql);
+        { action: "start", spaceId: String(p.id), requestKey }, { tokenHash: hashCodigo(token), visitorLookup: phoneHash, commercial: true }, sql);
       const url = new URL("/demos", webOrigin);
       url.hash = "acceso=" + token;
       return { status: "offered", message: `Puedes probar ${p.commercial_name} en esta invitación privada:\n${url.href}\nLa sesión empieza cuando envíes tu primer mensaje.` };
@@ -140,7 +144,7 @@ export async function ofrecerDemoWhatsApp(org: string, conversation: string, dis
     }
     const { id } = await simulatorCommand({ organizationId: org, userId: String(p.created_by) },
       { action: "start", spaceId: String(p.id), requestKey: "wa-offer:" + dispatch },
-      { tokenHash: hashCodigo(randomBytes(32).toString("base64url")), offerOnly: true }, sql);
+      { tokenHash: hashCodigo(randomBytes(32).toString("base64url")), offerOnly: true, commercial: permission.commercial }, sql);
     const text = `¿Quieres probar cómo atiende ${p.assistant} en ${p.commercial_name}? Si te interesa, dime y te paso con su asistente por aquí.`;
     const [link] = await sql`insert into demo_whatsapp_link(id,organization_id,space_id,web_session_id,account_ref,phone_lookup,challenge_hash,expires_at)
       select ${randomUUID()},s.organization_id,s.space_id,s.id,${account},${lookup},${hashCodigo(randomBytes(24).toString("base64url"))},
@@ -150,7 +154,7 @@ export async function ofrecerDemoWhatsApp(org: string, conversation: string, dis
     const bsuid = event.message.sender?.businessScopedUserId;
     await sql`insert into demo_session_event(id,organization_id,space_id,session_id,type,actor,reason_code,metadata)
       values(${randomUUID()},${org},${p.id},${id},'whatsapp_demo_offered','crm_nea','explicit_consent_required',
-        ${JSON.stringify({ authorizationId: permission.automatic ? null : permission.authorizationId, authorizationOrigin: permission.automatic ? "automatic_policy" : "administrator", thread, conversation, text, alias: bsuid ? externalIdentityLookup(org, account, "bsuid", bsuid) : null })}::jsonb)`;
+        ${JSON.stringify({ commercial: permission.commercial, authorizationId: permission.automatic ? null : permission.authorizationId, authorizationOrigin: permission.automatic ? "automatic_policy" : "administrator", thread, conversation, text, alias: bsuid ? externalIdentityLookup(org, account, "bsuid", bsuid) : null })}::jsonb)`;
     return { status: "offered", message: text };
   });
 }
@@ -164,7 +168,7 @@ export async function ofertaAceptada(sql: TransactionSql, org: string, account: 
     and l.external_session_id is null and l.expires_at>clock_timestamp() and e.type='whatsapp_demo_offered'
     and e.metadata->>'thread'=${event.conversation.id} order by l.created_at desc limit 1`;
   if (!offer || (offer.metadata.alias && alias && offer.metadata.alias !== alias)) return null;
-  const [currentSpace] = await sql`select a.policy from demo_space p join demo_space_access a on (a.organization_id,a.space_id)=(p.organization_id,p.id)
+  const [currentSpace] = await sql`select a.policy from demo_space p join demo_commercial_access a on (a.organization_id,a.space_id)=(p.organization_id,p.id)
     where p.organization_id=${org} and p.id=${offer.space_id} and p.status='active' and a.ready for update of p`;
   if (!currentSpace || currentSpace.policy === "disabled") return null;
   const phone = telefonoWhatsApp(event.message.sender?.phoneNumber);
@@ -185,5 +189,6 @@ export async function ofertaAceptada(sql: TransactionSql, org: string, account: 
         and posterior.scope_kind='commercial' and posterior.direction='out'
         and (posterior.created_at,posterior.id)>(m.created_at,m.id)))
     order by m.created_at desc limit 1`;
-  return sent && posteriorAlCorte(event.message.sentAt, new Date(sent.sent_at), now) ? offer : null;
+  return sent && posteriorAlCorte(event.message.sentAt, new Date(sent.sent_at), now)
+    ? { challenge_hash: String(offer.challenge_hash), metadata: { ...offer.metadata, commercial: permission.commercial } } : null;
 }

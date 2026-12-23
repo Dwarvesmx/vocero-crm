@@ -29,9 +29,9 @@ export async function catalogoConversacional() {
     join demo_profile_version v on (v.organization_id,v.space_id,v.id)=(p.organization_id,p.id,p.current_profile_version_id)
     join member u on u.organization_id=p.organization_id and u.user_id=v.created_by and u.role in ('owner','admin')
     join zernio_whatsapp_credentials z on z.organization_id=p.organization_id and z.enabled
-    join demo_space_access a on (a.organization_id,a.space_id)=(p.organization_id,p.id)
+    join demo_commercial_access a on (a.organization_id,a.space_id)=(p.organization_id,p.id)
     where p.organization_id=${org} and p.status='active'
-    and a.policy <> 'disabled' and a.ready
+    and a.policy = 'automatic_commercial'
     order by p.name limit 20`;
   return spaces.length ? { number, demos: spaces.map(s => ({ name: String(s.name), assistant: String(s.assistant) })) } : null;
 }
@@ -42,7 +42,8 @@ export async function invitarDemoWeb(actor: AdminActor, spaceId: string, phone?:
   // Resolver la credencial localmente, sin cotizar ni llamar al proveedor.
   await configuredDemoProvider(actor.organizationId);
   const token = randomBytes(32).toString("base64url");
-  const session = await simulatorCommand(actor, { action: "start", spaceId, requestKey: randomUUID() }, { tokenHash: huella(token) });
+  const [access] = await getSql()`select policy from demo_commercial_access where organization_id=${actor.organizationId} and space_id=${spaceId}`;
+  const session = await simulatorCommand(actor, { action: "start", spaceId, requestKey: randomUUID() }, { tokenHash: huella(token), commercial: access?.policy === "automatic_commercial" });
   if (phone) {
     try {
       const whatsapp = await prepararVinculoWhatsApp({ id: session.id, organization_id: actor.organizationId }, phone);
@@ -58,11 +59,12 @@ export async function invitarDemoWeb(actor: AdminActor, spaceId: string, phone?:
 async function accesoDemoWeb(token: string) {
   if (!webHabilitada() || !/^[\w-]{43}$/.test(token)) throw new SimulatorError("not_found", 404);
   const [sesion] = await getSql()`select s.id, s.organization_id, s.space_id, s.actor_user_id, s.expires_at, s.idle_deadline, s.invitation_pending, s.visitor_lookup,
-    case when s.state <> 'active' then s.state when p.status <> 'active' then 'suspended'
+    case when s.state <> 'active' then s.state when p.status <> 'active' or (s.commercial_access and a.policy<>'automatic_commercial') then 'suspended'
       when least(s.expires_at, s.idle_deadline) <= clock_timestamp() then 'expired' else 'active' end as state,
     p.commercial_name as name, v.name as assistant_name, v.greeting
     from demo_session s join demo_space p on (p.organization_id,p.id)=(s.organization_id,s.space_id)
     join demo_profile_version v on (v.organization_id,v.space_id,v.id)=(s.organization_id,s.space_id,s.profile_version_id)
+    join demo_commercial_access a on (a.organization_id,a.space_id)=(s.organization_id,s.space_id)
     where s.kind='web' and s.web_token_hash=${huella(token)}`;
   if (!sesion) throw new SimulatorError("not_found", 404);
   return sesion;
@@ -76,14 +78,14 @@ export async function consultarDemoWeb(token: string) {
       join demo_session s on (s.organization_id,s.space_id,s.id)=(t.organization_id,t.space_id,t.session_id)
       join demo_space p on (p.organization_id,p.id)=(s.organization_id,s.space_id)
       where t.organization_id=${s.organization_id} and t.space_id=${s.space_id} and t.session_id=${s.id}
-      and s.state='active' and p.status='active' and least(s.expires_at,s.idle_deadline)>clock_timestamp()
+      and s.state='active' and p.status='active' and (least(s.expires_at,s.idle_deadline)>clock_timestamp()) is not false
       order by t.created_at,t.id`,
     sql`select status from demo_usage_operation where organization_id=${s.organization_id}
       and space_id=${s.space_id} and session_id=${s.id} order by created_at desc limit 1`,
   ]) : [[], []];
   return {
     name: String(s.name), assistant: String(s.assistant_name), greeting: String(s.greeting ?? ""),
-    state: String(s.state), invitationPending: Boolean(s.invitation_pending), deadline: new Date(Math.min(+new Date(s.expires_at), +new Date(s.idle_deadline))).toISOString(),
+    state: String(s.state), invitationPending: Boolean(s.invitation_pending), deadline: s.expires_at && s.idle_deadline ? new Date(Math.min(+new Date(s.expires_at), +new Date(s.idle_deadline))).toISOString() : null,
     operation: operaciones[0]?.status as string | undefined,
     turns: turnos.map(t => ({ id: String(t.id), question: String(t.user_text), answer: String(t.assistant_text) })),
     ...(canalDemoWhatsApp() && !s.visitor_lookup && { whatsapp: await estadoVinculoWhatsApp(s.organization_id, s.id) ?? { state: "available" } }),

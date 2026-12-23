@@ -5,6 +5,7 @@ import {getSql} from "@/lib/db";
 import {demoKnowledge} from "./knowledge";
 import {buildSimulatorMessages} from "../domain/simulator";
 import {settleDemoOperation} from "./finance";
+import { verificarContextoDemo } from "./context-window";
 import {SimulatorError} from "./simulator";
 import type {DemoProvider,Quote} from "./openrouter";
 import {canalDemoWhatsApp} from "./whatsapp-link";
@@ -31,7 +32,7 @@ export async function generateExternal(org:string,space:string,session:string,ke
   await sql`select id from organization where id=${org} for update`;
   const [s]=await sql`select s.*,a.created_by,p.commercial_name from demo_session s join demo_authorization a on (a.organization_id,a.space_id,a.id)=(s.organization_id,s.space_id,s.authorization_id)
     join demo_space p on (p.organization_id,p.id)=(s.organization_id,s.space_id)
-    join demo_space_access access on (access.organization_id,access.space_id)=(p.organization_id,p.id)
+    join demo_commercial_access access on (access.organization_id,access.space_id)=(p.organization_id,p.id)
     join demo_identity_route r on r.organization_id=s.organization_id and r.session_id=s.id and r.mode='demo' and r.generation=s.route_generation
     where s.organization_id=${org} and s.space_id=${space} and s.id=${session} and s.kind='external' and s.state='active'
     and (${canalDemoWhatsApp()} or not exists(select 1 from demo_whatsapp_link l where l.organization_id=s.organization_id and l.external_session_id=s.id))
@@ -43,7 +44,8 @@ export async function generateExternal(org:string,space:string,session:string,ke
         or (access.policy='disabled' and exists(
           select 1 from demo_session_event e where (e.organization_id,e.space_id,e.session_id)=(l.organization_id,l.space_id,l.web_session_id)
           and e.type='whatsapp_demo_offered'))))
-    and s.expires_at>clock_timestamp() and s.idle_deadline>clock_timestamp() and a.state='active' and p.status='active' and (a.expires_at is null or a.expires_at>clock_timestamp())
+    and (not s.commercial_access or access.policy='automatic_commercial')
+    and (least(s.expires_at,s.idle_deadline)>clock_timestamp()) is not false and a.state='active' and p.status='active' and (a.expires_at is null or a.expires_at>clock_timestamp())
     and exists(select 1 from demo_identity_binding b where b.organization_id=s.organization_id and b.authorization_id=a.id and b.identity_lookup=r.identity_lookup and b.state='verified' and (b.expires_at is null or b.expires_at>clock_timestamp())) for update of s,a,p,r`;
   if(!s)throw new SimulatorError('authorization_unavailable',403);
   const [op]=await sql`select * from demo_usage_operation where organization_id=${org} and space_id=${space} and session_id=${session} and operation_key=${key} for update`;
@@ -52,7 +54,7 @@ export async function generateExternal(org:string,space:string,session:string,ke
   if(op.status!=='reserved'||op.attempted_at)return {op,execute:false,actor:String(s.created_by),messages:[],quote:null};
   const quote=op.evidence?.quote as Quote|undefined;
   if(!quote||quote.model!==op.model||quote.reserve!==String(op.reserved_amount))throw new SimulatorError('quote_unverifiable');
-  const policies=await sql`select id,version,space_id,operational from demo_limits_effective where organization_id=${org} and (space_id is null or space_id=${space})`;
+  const policies=await sql`select id,version,space_id,operational from demo_limits_effective where organization_id=${org} and (space_id is null or (not ${Boolean(s.commercial_access)} and space_id=${space}))`;
   const saved=op.evidence?.policies as Array<{id:string;version:number}>|undefined;
   if(!policies.some(p=>p.space_id==null)||policies.some(p=>!p.operational)||saved?.length!==policies.length||!saved.every(p=>policies.some(c=>c.id===p.id&&c.version===p.version)))throw new SimulatorError('policy_required');
   const [profile]=await sql`select * from demo_profile_version where organization_id=${org} and space_id=${space} and id=${s.profile_version_id}`;
@@ -69,8 +71,8 @@ export async function generateExternal(org:string,space:string,session:string,ke
     'En los demás casos usa accion="responder" y escribe la respuesta natural en respuesta, sin tablas ni encabezados Markdown. ' +
     'Usa el nombre comercial del negocio cuando esté disponible. Aclara el carácter simulado al confirmar una operación, sin repetirlo en cada turno.'});
   if(messages.reduce((n,m)=>n+Buffer.byteLength(m.content,'utf8')+256,256)+quote.output>quote.context)throw new SimulatorError('context_too_large',422);
-  const idle=Math.min(...(s.limits_snapshot as Array<Record<string,unknown>>).map(p=>Number(p.max_idle_seconds)));
-  await sql`update demo_session set last_activity_at=clock_timestamp(),idle_deadline=least(expires_at,clock_timestamp()+${idle}*interval '1 second') where id=${session}`;
+  const idle=s.commercial_access ? null : Math.min(...(s.limits_snapshot as Array<Record<string,unknown>>).map(p=>Number(p.max_idle_seconds)));
+  await sql`update demo_session set last_activity_at=clock_timestamp(),idle_deadline=case when not commercial_access then least(expires_at,clock_timestamp()+${idle}::integer*interval '1 second') end where id=${session}`;
   await sql`update demo_usage_operation set status='uncertain',attempted_at=clock_timestamp(),user_text=${text} where id=${op.id}`;
   return {op,execute:true,actor:String(s.created_by),messages,quote,whatsapp:!!whatsapp};
  });
@@ -85,7 +87,7 @@ export async function generateExternal(org:string,space:string,session:string,ke
  const [allowed]=await db`select s.id from demo_session s join demo_authorization a on a.id=s.authorization_id and a.organization_id=s.organization_id
   join demo_space p on p.organization_id=s.organization_id and p.id=s.space_id and p.status='active'
   join demo_identity_route r on r.session_id=s.id and r.organization_id=s.organization_id and r.mode='demo' and r.generation=s.route_generation
-  where s.id=${session} and s.organization_id=${org} and exists(select 1 from demo_identity_binding b where b.organization_id=s.organization_id and b.space_id=s.space_id and b.authorization_id=a.id and b.identity_lookup=r.identity_lookup and b.state='verified' and (b.expires_at is null or b.expires_at>clock_timestamp())) and s.state='active' and s.expires_at>clock_timestamp() and s.idle_deadline>clock_timestamp() and a.state='active' and (a.expires_at is null or a.expires_at>clock_timestamp())`;
+  where s.id=${session} and s.organization_id=${org} and exists(select 1 from demo_identity_binding b where b.organization_id=s.organization_id and b.space_id=s.space_id and b.authorization_id=a.id and b.identity_lookup=r.identity_lookup and b.state='verified' and (b.expires_at is null or b.expires_at>clock_timestamp())) and s.state='active' and (least(s.expires_at,s.idle_deadline)>clock_timestamp()) is not false and a.state='active' and (a.expires_at is null or a.expires_at>clock_timestamp())`;
  const [result]=await db`select id,status,response_text,provider_request_id,actual_amount::text,evidence->'provider'->>'fin' as finish from demo_usage_operation where id=${prepared.op.id}`;
  if (allowed && result?.status === 'settled' && result.finish === 'true') {
   await cerrarPorCuotaDemo(org,space,session,key,digest,true);

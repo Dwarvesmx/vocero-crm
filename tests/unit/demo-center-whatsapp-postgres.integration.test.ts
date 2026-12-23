@@ -117,7 +117,9 @@ async function consumirEnNea(payload: object) {
   try {
     await new Promise<void>((ok, fail) => {
       const python = process.env.DEMO_WA_PYTHON ?? resolve("../tmp/nea-test-venv/Scripts/python.exe");
-      const child = spawn(python, ["-m", "tests.demo_whatsapp_probe"], { cwd: resolve("../nea-agent-dev"), windowsHide: true });
+      const probe = resolve("../nea-agent-dev/tests/demo_whatsapp_probe.py");
+      const child = spawn(python, ["-c", "import runpy, sys; runpy.run_path(sys.argv[1], run_name='__main__')", probe],
+        { cwd: resolve("../nea-demo-rc25-19dic"), windowsHide: true });
       let error = "";
       child.stderr.on("data", chunk => { error += chunk; });
       child.on("error", fail);
@@ -141,8 +143,8 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
     await guardarZernioWhatsApp({ organizationId: org, accountRef: cuenta, token: "fake", secreto: secret, enabled: true });
     await sql`insert into kb_entry(id,organization_id,kind,content) values('lukas-private',${org},'block','Lukas privado')`;
     for (const [space, name] of [["pizza", "NOVA"], ["casa", "Casa Horizonte"]]) {
-      await sql`insert into demo_space(id,organization_id,name,commercial_name,sector,status)
-        values(${space!},${org},${name!},${name!},'Ficticio','active')`;
+      await sql`insert into demo_space(id,organization_id,name,commercial_name,sector,status,visual_identity)
+        values(${space!},${org},${name!},${name!},'Ficticio','active','{"demoPolicy":"supervised"}')`;
       await sql`insert into demo_profile_version(id,organization_id,space_id,version,name,tone,instructions,escalation_rules,greeting,role,created_by)
         values(${space+"-profile"},${org},${space!},1,${name!},'Amable','Ficticio','','','Información',${owner})`;
       await sql`update demo_space set current_profile_version_id=${space+"-profile"} where id=${space!}`;
@@ -721,14 +723,22 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
           values(${dispatch},${org},${conv},'entregado',${JSON.stringify([msg])}::jsonb,clock_timestamp(),clock_timestamp(),clock_timestamp())`;
         if (suffix === "71") {
           vi.stubEnv("DEMO_WEB_ENABLED", "true");
-          const webOffer = () => OFRECER(new Request("http://127.0.0.1/api/bot/demo/offer", { method:"POST",
+          const webOffer = (selected = spaceId) => OFRECER(new Request("http://127.0.0.1/api/bot/demo/offer", { method:"POST",
             headers:{"content-type":"application/json","x-api-key":process.env.BOT_API_KEY!},
-            body:JSON.stringify({contractVersion:1,conversationId:conv,dispatchId:dispatch,sector:spaceId,channel:"web"}) }));
+            body:JSON.stringify({contractVersion:1,conversationId:conv,dispatchId:dispatch,sector:selected,channel:"web"}) }));
           const privateCatalog = await (await webOffer()).json();
           expect(privateCatalog.status).toBe("choose");
           expect(privateCatalog.options).not.toEqual(expect.arrayContaining([expect.objectContaining({id:spaceId})]));
           await sql`update demo_space set visual_identity=visual_identity-'demoPolicy' where id=${spaceId}`;
-          await sql`update demo_limits set conversational_policy='automatic_commercial' where id='global'`;
+          await sql`update demo_limits set conversational_policy='supervised',session_budget_micro_usd=null,
+            max_concurrent_sessions=0,max_sessions_started=0,max_inbound_messages=0,max_assistant_responses=0,max_provider_calls=0,
+            max_duration_seconds=0,max_idle_seconds=0, visitor_max_sessions=0, visitor_budget_micro_usd=0 where id='global'`;
+          const secondSpace=await admin({action:"create",space:{name:"Segunda experiencia",commercialName:"Segunda experiencia",sector:"Servicios",
+            description:"Ficticia",visualIdentity:{color:"#112233"}}});
+          const secondId=String((await secondSpace.json()).id);
+          expect((await admin({action:"publishProfile",id:secondId,expectedGeneration:1,
+            profile:{name:"Segundo",tone:"Amable",instructions:"Ficticia",escalationRules:"",greeting:"",role:"Asistencia",tools:[]}})).status).toBe(200);
+          expect((await admin({action:"status",id:secondId,expectedGeneration:2,status:"active"})).status).toBe(200);
           await sql`delete from demo_limits where space_id=${spaceId}`; // Espacio ficticio sin personalización.
           const issued = await (await webOffer()).json();
           expect(issued).toMatchObject({status:"offered",message:expect.stringContaining("/demos#acceso=")});
@@ -746,7 +756,18 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
           await Promise.all([send(),send()]);
           expect(provider.execute).toHaveBeenCalledTimes(1);
           const [opened] = await sql`select invitation_pending,extract(epoch from expires_at-started_at)::int as seconds from demo_session where id=${pending[0]!.id}`;
-          expect(opened).toMatchObject({invitation_pending:false,seconds:900});
+          expect(opened).toMatchObject({invitation_pending:false,seconds:null});
+          const another = await (await webOffer(secondId)).json();
+          expect(another).toMatchObject({status:"offered",message:expect.stringContaining("/demos#acceso=")});
+          expect(another.message).not.toBe(issued.message);
+          const [secondSession] = await sql`select id from demo_session where space_id=${secondId} and visitor_lookup is not null`;
+          const secondSend = (key:string) => realDemoSend(actor,{spaceId:secondId,sessionId:String(secondSession!.id),requestKey:key,text:"Hola"},provider,false,false,true);
+          await expect(secondSend("web-other-space")).resolves.toMatchObject({status:"settled"});
+          await sql`update demo_limits set budget_micro_usd=1 where id='global'`;
+          await expect(secondSend("web-budget-closed")).rejects.toMatchObject({code:"budget_exceeded"});
+          await sql`update demo_limits set budget_micro_usd=1000,max_concurrent_sessions=10,max_sessions_started=20,max_inbound_messages=10,
+            max_assistant_responses=10,max_provider_calls=10,max_duration_seconds=900,max_idle_seconds=300,session_budget_micro_usd=100,
+            visitor_max_sessions=null,visitor_budget_micro_usd=null where id='global'`;
           await sql`update demo_space set visual_identity=jsonb_set(visual_identity,'{demoPolicy}','"automatic"') where id=${spaceId}`;
           await sql`update demo_limits set conversational_policy=null where id='global'`;
         }

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-type Sesion = { id: string; state: string; expires_at: string; idle_deadline: string; turns: number; cost: string; held: string; pending: string | null;
+type Sesion = { id: string; state: string; expires_at: string | null; idle_deadline: string | null; turns: number; cost: string; held: string; pending: string | null;
   whatsapp?: { state: string; mode: string; generation: number; reviewDueAt?: string; turns: number; cost: string; pending: number;
     financialPending?: string; deliveryPending?: string; noticePending?: string; dispatchErrors: number } };
 type Estado = { enabled: boolean; sessions: Sesion[] };
@@ -113,7 +113,7 @@ export function InvitacionesDemoWeb({ spaceId }: { spaceId: string }) {
     <ul className="space-y-2">
       {estado?.sessions.map(s => <li key={s.id} className="space-y-2 rounded-lg border p-3 text-sm">
         <p><strong>{estados[s.state] ?? s.state}</strong> · {s.turns} operaciones · {dinero(s.cost)} confirmado · {dinero(s.held)} retenido</p>
-        <p className="text-muted-foreground">Vence {new Date(Math.min(+new Date(s.expires_at), +new Date(s.idle_deadline))).toLocaleString()}</p>
+        {s.expires_at && s.idle_deadline && <p className="text-muted-foreground">Vence {new Date(Math.min(+new Date(s.expires_at), +new Date(s.idle_deadline))).toLocaleString()}</p>}
         {s.whatsapp && <p>WhatsApp · {estados[s.whatsapp.state] ?? s.whatsapp.state} · {s.whatsapp.turns} operaciones · {dinero(s.whatsapp.cost)}
           {" · "}{s.whatsapp.pending} salidas pendientes{s.whatsapp.mode === "blocked" ? " · En cuarentena" : ""}
           {s.whatsapp.dispatchErrors > 0 ? ` · ${s.whatsapp.dispatchErrors} despachos detenidos` : ""}

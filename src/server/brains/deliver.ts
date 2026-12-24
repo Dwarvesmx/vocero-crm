@@ -105,8 +105,10 @@ function paraEvento(m: {
 export async function rafagaDe(
   organizationId: string,
   conversationId: string,
-  debidos: readonly string[] = []
+  debidos: readonly string[] = [],
+  soloDebidos = false
 ): Promise<MensajeParaEvento[]> {
+  if (soloDebidos && debidos.length === 0) return [];
   const db = getDb();
   const filas = await db
     .select(columnasDelMensaje())
@@ -128,7 +130,7 @@ export async function rafagaDe(
     (idx, m, i) => (m.direction === "out" ? i : idx),
     -1
   );
-  const rafaga = ordenados
+  const rafaga = soloDebidos ? [] : ordenados
     .slice(ultimaSalida + 1)
     .filter((m) => m.direction === "in");
 
@@ -239,7 +241,8 @@ export async function construirEvento(
   const messages = fila.scopeKind==="commercial_followup" ? [] : await rafagaDe(
     fila.organizationId,
     conv.id,
-    fila.messageIds ?? []
+    fila.messageIds ?? [],
+    esReanudacionComercial(fila.id)
   );
   const resume = esReanudacionComercial(fila.id)
     ? await contextoDeReanudacion(fila.organizationId, fila.conversationId, fila.id, true) : null;

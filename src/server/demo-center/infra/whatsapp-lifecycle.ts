@@ -79,7 +79,9 @@ export async function cerrarPorCuotaDemo(org: string, space: string, session: st
     await sql`select id from organization where id=${org} for update`;
     const [s] = await sql`select l.phone_lookup,l.account_ref,l.thread_ref,m.wa_timestamp at time zone 'UTC' as inbound_at,m.text,
       exists(select 1 from demo_usage_operation o where o.organization_id=s.organization_id and o.session_id=s.id
-        and o.operation_key=d.id and o.evidence->'provider'->>'otraDemo'='true') as otra_demo
+        and o.operation_key=d.id and o.evidence->'provider'->>'otraDemo'='true') as otra_demo,
+      exists(select 1 from demo_usage_operation o where o.organization_id=s.organization_id and o.session_id=s.id
+        and o.operation_key=d.id and o.evidence->'provider'->>'omitirRetorno'='true') as omitir_retorno
       from demo_session s join demo_whatsapp_link l on (l.organization_id,l.external_session_id)=(s.organization_id,s.id)
       join demo_identity_route r on r.organization_id=s.organization_id and r.session_id=s.id and r.mode='demo' and r.generation=s.route_generation
       join dispatch d on (d.organization_id,d.demo_session_id,d.route_generation)=(s.organization_id,s.id,s.route_generation)
@@ -92,6 +94,8 @@ export async function cerrarPorCuotaDemo(org: string, space: string, session: st
       for update of s,r`;
     if (!s?.text || createHash("sha256").update(s.text.trim()).digest("hex") !== digest) return;
     await bloquearRutaWhatsApp(sql, org, s.phone_lookup, session, "closed", porSolicitud ? "prospect_finished" : "generation_quota");
-    await encolarAvisoDemo(sql, org, session, s.account_ref, s.thread_ref, "ended", new Date(s.inbound_at).toISOString(), porSolicitud && s.otra_demo === true);
+    await encolarAvisoDemo(sql, org, session, s.account_ref, s.thread_ref, "ended", new Date(s.inbound_at).toISOString(), {
+      otraDemo: porSolicitud && s.otra_demo === true, omitirRetorno: porSolicitud && s.omitir_retorno === true,
+    });
   });
 }

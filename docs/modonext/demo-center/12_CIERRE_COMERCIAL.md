@@ -169,3 +169,84 @@ Para revertir a una versión anterior, cerrar primero las sesiones comerciales a
 **Verificación en DEV.** PostgreSQL aislado 5/5, Nea 20/20 y TypeScript aprobado. Se comprobó que el mismo visitante genera en dos espacios, incluido uno nuevo sin política ni registro individual, con cuotas particulares en cero. Una reducción del saldo global de la base de prueba bloqueó el siguiente consumo. El circuito firmado de WhatsApp con Nea verificó sesión comercial sin fechas y el retorno conversacional acreditado. Sin inferencias facturables.
 
 **Tags de la candidata.** `ghcr.io/dwarvesmx/vocero-crm:2.7.0-demo-center.comercial.4` y `ghcr.io/dwarvesmx/nea-agent:2.0.2-demo-center.comercial.3`.
+
+## Casa Horizonte · retorno proactivo del 23 de diciembre
+
+El propietario acreditó por WhatsApp la oferta, el consentimiento natural, las respuestas con el conocimiento de Amarea Narella y el aviso de cierre de las 19:26 CDMX. A las 19:29 todavía esperaba la respuesta de Lukas. Health confirmó `87e9b1d` y `a570b41`. Coolify Read denegó los logs de ambos servicios. El aviso visible no acredita el estado persistido de su confirmación ni que el retorno se haya despachado.
+
+### Corrección probada en DEV
+
+- PostgreSQL aislado reprodujo dos bloqueos. El despacho que Nea usa para confirmar el consentimiento natural puede quedar entregado sin traza de salida comercial. La restitución lo trataba como trabajo pendiente. Después de restituir, la autorización final de Zernio rechazaba la salida sin un nuevo entrante posterior al corte, incluso con un despacho de reanudación válido.
+- La restitución reconoce exclusivamente el consentimiento de esa sesión respaldado por el webhook firmado de la misma identidad, cuenta e hilo. Sigue esperando la conciliación de las salidas y cualquier otro trabajo pendiente o incierto. El sobre lleva solo los mensajes reales registrados para la reanudación. El consentimiento previo sigue disponible en el historial comercial.
+- El envío proactivo requiere un despacho `commercial.resume` de la sesión, cuenta, hilo y generación vigentes. Mantiene la ventana de WhatsApp, las restricciones de atención humana, la idempotencia y los controles existentes. Una nueva conversación comercial puede sustituir el retorno sin mensajes.
+- Lukas pide una opinión y relaciona el siguiente paso con una necesidad conocida. Horizonte cierra sin solicitar seguimiento si el prospecto se despide inequívocamente o pide terminar el contacto. Nea respeta esa intención también si aparece en un mensaje pendiente.
+- Vocero 2/2 en PostgreSQL aislado con webhook firmado y transporte simulado. Se verificaron conciliación, bloqueo por un despacho ajeno, restitución, reanudación sin nuevo entrante, un único envío y despedida sin retorno. Nea 1/1 con modelo y transporte simulados para una despedida recibida durante la transición. TypeScript aprobado. La causa exacta del turno real sigue pendiente de las filas del cierre y del despacho.
+
+### Redeploy manual y reversión
+
+Primero Nea `ghcr.io/dwarvesmx/nea-agent:2.0.2-demo-center.comercial.4` y luego Vocero `ghcr.io/dwarvesmx/vocero-crm:2.7.0-demo-center.comercial.6`. Confirmar los commits en health después de cada redeploy. El cambio no requiere migraciones ni ajustes de variables. Para revertir, volver a Vocero `2.7.0-demo-center.comercial.5` y Nea `2.0.2-demo-center.comercial.3`.
+
+La aceptación real consiste en cerrar Casa Horizonte por WhatsApp y medir el tiempo desde el aviso hasta la respuesta proactiva de Lukas, sin enviar otro mensaje. Para la variante de despedida explícita, comprobar que se restituya la ruta comercial sin generar un seguimiento.
+
+### Cotejo productivo del cierre y del despacho
+
+En el PostgreSQL de Vocero, esta consulta de solo lectura acota la búsqueda al cierre de Casa Horizonte. El intervalo UTC corresponde a las 19:25–19:30 CDMX. Devuelve estados y referencias técnicas, sin cuerpos ni identificadores de contacto. Si aparece más de una sesión, cotejar el identificador del aviso con la entrega en Zernio.
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+WITH casos AS (
+  SELECT s.*, l.phone_lookup, l.account_ref, l.thread_ref
+  FROM demo_session s
+  JOIN demo_space p ON (p.organization_id,p.id)=(s.organization_id,s.space_id)
+  JOIN demo_whatsapp_link l ON (l.organization_id,l.external_session_id)=(s.organization_id,s.id)
+  WHERE lower(p.commercial_name)='casa horizonte'
+    AND s.ended_at >= timestamptz '2026-12-24 01:25:00+00'
+    AND s.ended_at < timestamptz '2026-12-24 01:31:00+00'
+)
+SELECT s.id AS sesion, s.state AS sesion_estado, s.ended_at, r.mode AS ruta, r.blocked_reason,
+       r.generation-s.route_generation AS diferencia_generacion,
+       fin.status AS cola_cierre, aviso.status AS confirmacion_cierre, aviso.wa_message_id AS id_aviso_zernio,
+       d.id AS reanudacion, d.status AS despacho, d.attempts AS intentos, d.last_error AS error_despacho,
+       salida.status AS cola_respuesta, respuesta.status AS confirmacion_respuesta,
+       (SELECT count(*) FROM zernio_whatsapp_outbox q JOIN message m
+           ON (m.organization_id,m.id)=(q.organization_id,q.message_id)
+         WHERE q.organization_id=s.organization_id AND q.conversation_id=s.conversation_id
+           AND (q.status IN ('pendiente','procesando','retenido','iniciado','incierto')
+             OR (q.status='completado' AND m.status NOT IN ('delivered','read','failed')))) AS salidas_por_conciliar,
+       (SELECT count(*) FROM dispatch x
+          WHERE x.organization_id=s.organization_id AND x.conversation_id=s.conversation_id
+            AND x.scope_kind='commercial' AND x.status='entregado' AND x.commercial_trace_generation IS NULL
+            AND x.updated_at >= (s.ended_at AT TIME ZONE 'UTC') - interval '24 hours'
+            AND x.updated_at < (s.ended_at AT TIME ZONE 'UTC') + interval '3 minutes') AS despachos_sin_traza_al_cierre,
+       (SELECT count(*) FROM demo_identity_binding b
+          JOIN webhook_event w ON w.organization_id=b.organization_id AND w.fuente='zernio_whatsapp'
+            AND w.payload->>'id'=b.evidence_ref
+          JOIN message m ON m.organization_id=s.organization_id AND m.conversation_id=s.conversation_id
+            AND m.wa_message_id=w.payload->'message'->>'platformMessageId'
+          JOIN dispatch x ON x.organization_id=m.organization_id AND x.conversation_id=m.conversation_id
+            AND x.message_ids ? m.id
+          WHERE (b.organization_id,b.space_id,b.authorization_id)=(s.organization_id,s.space_id,s.authorization_id)
+            AND b.account_ref=s.account_ref AND b.evidence_type='signed_whatsapp_consent'
+            AND x.scope_kind='commercial' AND x.status='entregado' AND x.commercial_trace_generation IS NULL
+            AND x.updated_at >= (s.ended_at AT TIME ZONE 'UTC') - interval '24 hours') AS consentimientos_sin_traza
+FROM casos s
+LEFT JOIN demo_identity_route r ON r.organization_id=s.organization_id AND r.channel='whatsapp' AND r.identity_lookup=s.phone_lookup
+LEFT JOIN zernio_whatsapp_outbox fin ON fin.organization_id=s.organization_id AND fin.request_key='demo-notice:'||s.id||':ended'
+LEFT JOIN message aviso ON (aviso.organization_id,aviso.id)=(fin.organization_id,fin.message_id)
+LEFT JOIN dispatch d ON d.organization_id=s.organization_id AND d.id='resume:'||s.id
+LEFT JOIN zernio_whatsapp_outbox salida ON salida.organization_id=s.organization_id AND salida.source_dispatch_id=d.id
+LEFT JOIN message respuesta ON (respuesta.organization_id,respuesta.id)=(salida.organization_id,salida.message_id)
+ORDER BY s.ended_at;
+ROLLBACK;
+```
+
+Si el despacho aparece como entregado, ese estado indica que Nea acusó recibo. En el PostgreSQL de Nea, cotejar la recepción y la respuesta durable con los estados técnicos siguientes.
+
+```sql
+\prompt 'ID resume: de Vocero: ' reanudacion
+BEGIN READ ONLY;
+SELECT state, available_at, updated_at FROM dispatch_inbox WHERE dispatch_id=:'reanudacion';
+SELECT count(*) AS envios_durables FROM pending_send WHERE dispatch_id=:'reanudacion';
+ROLLBACK;
+```

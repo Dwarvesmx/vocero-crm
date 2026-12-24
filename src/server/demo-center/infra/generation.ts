@@ -10,20 +10,20 @@ import {SimulatorError} from "./simulator";
 import type {DemoProvider,Quote} from "./openrouter";
 import {canalDemoWhatsApp} from "./whatsapp-link";
 const respuestaDemo = z.object({
-  accion: z.enum(["responder", "finalizar", "otra_demo"]),
+  accion: z.enum(["responder", "finalizar", "otra_demo", "despedir"]),
   respuesta: z.string().trim().max(2500),
 }).strict();
 
 function leerRespuesta(text: string | null) {
   const body = text?.trim() ?? "";
   const structured = body.startsWith("```") ? body.slice(body.indexOf("\n") + 1, body.lastIndexOf("```")).trim() : body;
-  if (!structured.startsWith("{")) return { texto: text, fin: false, otraDemo: false };
+  if (!structured.startsWith("{")) return { texto: text, fin: false, otraDemo: false, omitirRetorno: false };
   try {
     const parsed = respuestaDemo.safeParse(JSON.parse(structured));
     if (parsed.success) return { texto: parsed.data.respuesta || null, fin: parsed.data.accion !== "responder",
-      otraDemo: parsed.data.accion === "otra_demo" };
+      otraDemo: parsed.data.accion === "otra_demo", omitirRetorno: parsed.data.accion === "despedir" };
   } catch { /* Una salida incompleta no autoriza un cambio de ámbito. */ }
-  return { texto: null, fin: false, otraDemo: false };
+  return { texto: null, fin: false, otraDemo: false, omitirRetorno: false };
 }
 
 export async function generateExternal(org:string,space:string,session:string,key:string,text:string,provider:DemoProvider){
@@ -67,6 +67,7 @@ export async function generateExternal(org:string,space:string,session:string,ke
     'Entrega solo un objeto JSON con las claves accion y respuesta. Clasifica el último mensaje según su intención. ' +
     'Nombre comercial de referencia: ' + JSON.stringify(s.commercial_name) + '. ' +
     'Usa accion="finalizar" únicamente si el cliente pide inequívocamente terminar esta experiencia, o volver a Lukas. Usa accion="otra_demo" únicamente si pide probar otra demostración. ' +
+    'Usa accion="despedir" si se despide explícitamente de toda la conversación o pide no continuar con la atención. ' +
     'No cierres por cancelar un pedido simulado, dar las gracias, preguntar o expresar una intención ambigua. ' +
     'En los demás casos usa accion="responder" y escribe la respuesta natural en respuesta, sin tablas ni encabezados Markdown. ' +
     'Usa el nombre comercial del negocio cuando esté disponible. Aclara el carácter simulado al confirmar una operación, sin repetirlo en cada turno.'});
@@ -79,8 +80,8 @@ export async function generateExternal(org:string,space:string,session:string,ke
  if(prepared.execute){
   try{
    const result=await provider.execute(prepared.messages,prepared.quote!);
-   const parsed = prepared.whatsapp ? leerRespuesta(result.text) : {texto:result.text,fin:false,otraDemo:false};
-   await db`update demo_usage_operation set provider_request_id=${result.id},response_text=${parsed.fin ? null : parsed.texto},evidence=jsonb_set(evidence,'{provider}',${db.typed(JSON.stringify({usage:result.usage,model:result.model,fin:parsed.fin,otraDemo:parsed.otraDemo}),25)}::jsonb) where id=${prepared.op.id}`;
+   const parsed = prepared.whatsapp ? leerRespuesta(result.text) : {texto:result.text,fin:false,otraDemo:false,omitirRetorno:false};
+   await db`update demo_usage_operation set provider_request_id=${result.id},response_text=${parsed.fin ? null : parsed.texto},evidence=jsonb_set(evidence,'{provider}',${db.typed(JSON.stringify({usage:result.usage,model:result.model,fin:parsed.fin,otraDemo:parsed.otraDemo,omitirRetorno:parsed.omitirRetorno}),25)}::jsonb) where id=${prepared.op.id}`;
    if(result.cost!==null&&result.model===prepared.quote!.model)await settleDemoOperation({organizationId:org,userId:prepared.actor},space,prepared.op.id,result.cost,result.usage,true);
   }catch{ /* nexo externo incierto: nunca repetir generación */ }
  }

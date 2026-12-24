@@ -1,5 +1,6 @@
 import {MetaApiError} from "@/lib/meta/client";
 import {authorizeDemoDelivery} from "@/server/demo-center/infra/delivery";
+import { esReanudacionComercial } from "@/server/brains/commercial-resume";
 import { and, eq, lte,notInArray,sql } from "drizzle-orm";
 import { publish } from "@/server/events/bus";
 import { getDb, schema } from "@/lib/db";
@@ -29,13 +30,32 @@ export async function autorizarSalidaZernio(id: string) {
     const [job] = await tx.select().from(schema.zernioWhatsappOutbox).where(eq(schema.zernioWhatsappOutbox.id, id)).for("update");
     if (!job || job.status !== "retenido") return null;
     const [msg] = await tx.select().from(schema.message).where(and(eq(schema.message.id, job.messageId), eq(schema.message.organizationId, job.organizationId))).limit(1);
+    const resume = Boolean(job.sourceDispatchId && esReanudacionComercial(job.sourceDispatchId));
+    // Solo la reanudación de esta sesión puede responder sin un entrante posterior al corte.
+    const [restored] = resume ? await tx.execute(sql`select r.id from dispatch d
+      join demo_session s on (s.organization_id,s.conversation_id)=(d.organization_id,d.conversation_id)
+        and d.id='resume:'||s.id
+      join demo_whatsapp_link l on (l.organization_id,l.external_session_id)=(s.organization_id,s.id)
+      join demo_identity_route r on r.organization_id=l.organization_id and r.channel='whatsapp' and r.identity_lookup=l.phone_lookup
+      where d.organization_id=${job.organizationId} and d.conversation_id=${job.conversationId} and d.id=${job.sourceDispatchId}
+        and d.scope_kind='commercial' and d.status in ('en_vuelo','entregado') and d.snapshot->>'type'='commercial.resume'
+        and r.mode='commercial' and r.generation=d.commercial_trace_generation and r.generation=${job.commercialRouteGeneration}
+        and r.generation=s.route_generation+2 and s.state in ('closed','expired')
+        and l.account_ref=${job.accountRef} and l.thread_ref=${job.threadRef}
+        and exists(select 1 from contact t where t.organization_id=d.organization_id and t.id=${conv?.contactId ?? null} and not t.ai_paused)
+        and not exists(select 1 from message m where (m.organization_id,m.conversation_id)=(d.organization_id,d.conversation_id)
+          and m.scope_kind='commercial' and m.created_at >= (r.blocked_since at time zone 'UTC')
+          and ((m.direction='in' and jsonb_array_length(d.snapshot->'messages')=0)
+            or (m.direction='out' and not exists(select 1 from zernio_whatsapp_outbox o
+              where (o.organization_id,o.message_id)=(m.organization_id,m.id) and o.source_dispatch_id=d.id))))`) : [];
     const aislado = await tx.execute(sql`select 1 from demo_whatsapp_link l
       join demo_session s on (s.organization_id,s.id)=(l.organization_id,l.external_session_id)
       left join demo_identity_route r on r.organization_id=l.organization_id and r.channel='whatsapp' and r.identity_lookup=l.phone_lookup
       where l.organization_id=${ref.organizationId} and s.conversation_id=${ref.conversationId}
       and (r.mode is distinct from 'commercial' or r.blocked_since is null
         or ${conv?.lastInboundAt?.toISOString() ?? null}::timestamptz is null
-        or ${conv?.lastInboundAt?.toISOString() ?? null}::timestamptz<=r.blocked_since) limit 1`);
+        or (${conv?.lastInboundAt?.toISOString() ?? null}::timestamptz<=r.blocked_since
+          and r.id is distinct from ${restored?.id ?? null})) limit 1`);
     const trace = await tx.execute(sql`select 1 from dispatch d where d.organization_id=${ref.organizationId}
       and d.conversation_id=${ref.conversationId} and d.id=${job.sourceDispatchId}
       and d.scope_kind='commercial' and d.commercial_trace_generation=${job.commercialRouteGeneration}
@@ -48,7 +68,7 @@ export async function autorizarSalidaZernio(id: string) {
       on (s.organization_id,s.id)=(l.organization_id,l.external_session_id)
       where s.organization_id=${ref.organizationId} and s.conversation_id=${ref.conversationId} limit 1`);
     const now = new Date();
-    const valid = !aislado.length && (job.sourceDispatchId ? trace.length > 0 : !priorDemo.length) && conv && profile?.enabled && conv.aiEnabled && !conv.handoffAt && !conv.isTest &&
+    const valid = !aislado.length && (!resume || Boolean(restored)) && (job.sourceDispatchId ? trace.length > 0 : !priorDemo.length) && conv && profile?.enabled && conv.aiEnabled && !conv.handoffAt && !conv.isTest &&
       (job.handoffReason ? conv.handoffPendingMessageId === job.messageId : !conv.handoffPendingMessageId) && cred?.enabled && conv.channel === "whatsapp" && conv.channelThreadRef === job.threadRef && cred?.accountRef === job.accountRef &&
       msg?.aiGenerated && msg.origin === "ai" && msg.conversationId === conv.id && msg.text && job.requestKey.startsWith("nea:") &&
       conv.lastInboundAt && now.getTime() - conv.lastInboundAt.getTime() >= 0 &&

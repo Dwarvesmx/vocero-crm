@@ -126,8 +126,10 @@ export async function restituirWhatsApp(actor: {organizationId: string; userId: 
       union all select 1 from dispatch d where d.organization_id=${org} and d.conversation_id=${conv.id}
       and (d.status in ('pendiente','en_vuelo') or (d.scope_kind='commercial' and d.status='entregado'
         and d.commercial_trace_generation is null and d.updated_at>clock_timestamp()-interval '24 hours'
-        -- El consentimiento natural se consume al activar la demo y no produce una salida comercial.
+        -- Un consentimiento consumido no genera salida comercial. Un vínculo revocado
+        -- acredita aquí un inicio histórico, sin conceder acceso a la demo.
         and not exists(select 1 from demo_session s
+          join demo_whatsapp_link l on (l.organization_id,l.space_id,l.external_session_id)=(s.organization_id,s.space_id,s.id)
           join demo_identity_binding b on (b.organization_id,b.space_id,b.authorization_id)=(s.organization_id,s.space_id,s.authorization_id)
           join webhook_event w on w.organization_id=b.organization_id and w.fuente='zernio_whatsapp'
             and w.payload->>'id'=b.evidence_ref and w.payload->>'event'='message.received'
@@ -135,10 +137,17 @@ export async function restituirWhatsApp(actor: {organizationId: string; userId: 
             and w.payload->'conversation'->>'id'=${r.thread_ref}
           join message m on (m.organization_id,m.conversation_id)=(s.organization_id,s.conversation_id)
             and m.wa_message_id=w.payload->'message'->>'platformMessageId'
-          where s.organization_id=${org} and s.id=${r.external_session_id}
-            and b.state='verified' and b.evidence_type='signed_whatsapp_consent'
-            and b.account_ref=${r.account_ref} and b.identity_lookup=${r.identity_lookup}
-            and b.verified_at<=${r.linked_at} and (d.created_at at time zone 'UTC')<=${r.linked_at}
+          where s.organization_id=${org} and s.conversation_id=${conv.id}
+            and (l.account_ref,l.thread_ref,l.phone_lookup)=(${r.account_ref},${r.thread_ref},${r.identity_lookup})
+            and b.channel='whatsapp' and b.evidence_type='signed_whatsapp_consent'
+            and b.account_ref=l.account_ref and b.identity_lookup=l.phone_lookup
+            and b.verified_at<=l.linked_at and (d.created_at at time zone 'UTC')<=l.linked_at
+            and ((s.id=${r.external_session_id} and b.state='verified')
+              or (l.linked_at<${r.linked_at} and s.state in ('closed','expired') and b.state in ('verified','revoked')
+                and exists(select 1 from demo_session_event e
+                  where (e.organization_id,e.space_id,e.session_id)=(s.organization_id,s.space_id,s.id)
+                    and e.type='whatsapp_lifecycle_notice' and e.metadata->>'kind'='started'
+                    and e.metadata->>'inboundAt'=w.payload->'message'->>'sentAt')))
             and m.scope_kind='commercial' and m.direction='in' and d.message_ids=jsonb_build_array(m.id))))
       union all select 1 from demo_usage_operation o join demo_session s on (s.organization_id,s.id)=(o.organization_id,o.session_id)
       where o.organization_id=${org} and s.conversation_id=${conv.id} and o.status in ('reserved','uncertain') limit 1`;

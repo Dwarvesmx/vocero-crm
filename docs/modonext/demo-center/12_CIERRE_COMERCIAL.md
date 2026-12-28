@@ -250,3 +250,15 @@ SELECT state, available_at, updated_at FROM dispatch_inbox WHERE dispatch_id=:'r
 SELECT count(*) AS envios_durables FROM pending_send WHERE dispatch_id=:'reanudacion';
 ROLLBACK;
 ```
+
+### Demora de restitución confirmada en producción
+
+La consulta de solo lectura ejecutada en el terminal existente de Vocero confirmó la lectura del aviso a las 02:01:18 UTC del 24 de diciembre. La restitución y creación de `commercial.resume` ocurrieron a las 01:06:36.392697 UTC del 25 de diciembre, después de 23 h 5 min 27.377 s. El despacho tardó 140 ms en llegar a Nea desde su creación.
+
+Vocero seguía contando como pendiente un despacho comercial entregado a las 01:06:35.254 UTC del día anterior. Era el consentimiento firmado que había iniciado la primera demo sin generar una salida comercial. Su vínculo fue sustituido y quedó revocado al iniciar la segunda demo. La exclusión anterior cubría solo la sesión actual. La restitución ocurrió 1.139 s después de vencer las 24 horas de ese despacho.
+
+La corrección permite acreditar ese consentimiento anterior con el webhook firmado, el mensaje y el aviso histórico de inicio del mismo contacto, cuenta, hilo y conversación. La comprobación se utiliza únicamente para determinar si queda trabajo comercial pendiente. La revocación y los controles de autorización, conciliación, despedida e idempotencia conservan su efecto.
+
+Regresión focalizada en PostgreSQL aislado: dos demostraciones consecutivas con consentimiento firmado. Antes del cambio, la segunda quedaba bloqueada por el consentimiento de la primera. Después del cambio, la segunda restituye la ruta al recibir la confirmación, sin esperar al vencimiento, conserva el bloqueo por un despacho comercial ajeno y genera una única salida en el transporte simulado. ESLint focalizado aprobado.
+
+Redeploy manual solo de Vocero, imagen `ghcr.io/dwarvesmx/vocero-crm:2.7.0-demo-center.comercial.7`. Conservar Nea `8071aeb`. Sin migraciones ni cambios de configuración. Reversión a Vocero `2.7.0-demo-center.comercial.6`. La aceptación real consiste en cerrar dos demos consecutivas y comprobar el retorno tras confirmar el segundo aviso, sin otro mensaje.

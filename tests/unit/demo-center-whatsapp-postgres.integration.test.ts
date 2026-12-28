@@ -69,7 +69,7 @@ vi.mock("@/server/zernio/whatsapp-envio", () => ({
     new Map(confirmacionesComerciales.enabled ? ids.map(id => [id, "delivered"] as const) : []),
   enviarTextoWhatsAppZernio: async ({ cuentaAutorizada, conversationId, texto }: Record<string, string>) => {
     expect(cuentaAutorizada).toBe("wa-account");
-    if (conversationId === "hilo-retoma") {
+    if (conversationId === "hilo-retoma" || conversationId === "hilo-consentimiento-previo") {
       expect(texto).toBe("¿Qué te pareció la experiencia?");
       return "retorno-entregado-prueba";
     }
@@ -847,12 +847,15 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
     } finally { vi.unstubAllEnvs(); }
   }, 30000);
 
-  it.each([["retoma", "Quiero volver con Lukas"], ["despedida", "Gracias, no quiero continuar"]])(
+  it.each([["retoma", "Quiero volver con Lukas"], ["despedida", "Gracias, no quiero continuar"],
+    ["consentimiento previo revocado", "Quiero volver con Lukas"]])(
     "restituye tras consentimiento natural con confirmación de cierre: %s", async (outcome, closingText) => {
       vi.stubEnv("DEMO_CONVERSATIONAL_ENABLED","true");
       vi.stubEnv("ZERNIO_NEA_DISPATCH_ENABLED","true");
-      const conversation = "retorno-" + outcome, thread = "hilo-" + outcome;
-      const phoneNumber = outcome === "retoma" ? "525511222201" : "525511222202";
+      const previousConsent = outcome === "consentimiento previo revocado";
+      const scenario = previousConsent ? "consentimiento-previo" : outcome;
+      const conversation = "retorno-" + scenario, thread = "hilo-" + scenario;
+      const phoneNumber = previousConsent ? "525511222203" : outcome === "retoma" ? "525511222201" : "525511222202";
       const entrada = (text:string, fecha?: string) => {
         const incoming=evento(text,{phone:phoneNumber,bsuid:null,sentAt:fecha});
         incoming.conversation.id=thread;
@@ -877,42 +880,59 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
         await sql`insert into contact(id,organization_id,wa_identity,name) values(${thread},${org},${phoneNumber},'Ficticio')`;
         await sql`insert into conversation(id,organization_id,contact_id,channel_thread_ref,ai_enabled)
           values(${conversation},${org},${thread},${thread},true)`;
-        const asking=await recibirComercial(entrada("Quiero ver la demo",new Date(Date.now()-10000).toISOString()));
         const offer = (args:object) => OFRECER(new Request("http://127.0.0.1/api/bot/demo/offer",{
           method:"POST",headers:{"content-type":"application/json","x-api-key":process.env.BOT_API_KEY!},
           body:JSON.stringify({contractVersion:1,conversationId:conversation,...args}),
         }));
-        const proposed = await (await offer({dispatchId:asking,sector:"pizza"})).json();
-        expect(proposed.status).toBe("offered");
-        const offeredMessage = await encolarEnvioWhatsAppZernio({organizationId:org,conversationId:conversation,
-          accountRef:cuenta,threadRef:thread,text:proposed.message,requestKey:"oferta-"+outcome,aiGenerated:true,sourceDispatchId:asking});
-        await sql`update zernio_whatsapp_outbox set status='completado',updated_at=clock_timestamp()-interval '2 seconds'
-          where message_id=${offeredMessage}`;
-        await sql`update message set status='delivered' where id=${offeredMessage}`;
-        const consent=await recibirComercial(entrada("Sí, me gustaría probarla"));
-        expect(await (await offer({dispatchId:consent,decision:"accept"})).json()).toEqual({status:"started"});
-        const [session]=await sql`select id from demo_session where conversation_id=${conversation} and kind='external' and state='active'`;
-        expect(session?.id).toBeTruthy();
-        // El proveedor de prueba confirma el aviso de inicio y, más adelante, el de cierre.
-        const confirmar = async (kind:string) => {
+        const iniciar = async (suffix: string) => {
+          const asking=await recibirComercial(entrada("Quiero ver la demo"));
+          const proposed = await (await offer({dispatchId:asking,sector:"pizza"})).json();
+          expect(proposed.status).toBe("offered");
+          const offeredMessage = await encolarEnvioWhatsAppZernio({organizationId:org,conversationId:conversation,
+            accountRef:cuenta,threadRef:thread,text:proposed.message,requestKey:"oferta-"+scenario+suffix,aiGenerated:true,sourceDispatchId:asking});
+          await sql`update zernio_whatsapp_outbox set status='completado',updated_at=clock_timestamp()-interval '2 seconds'
+            where message_id=${offeredMessage}`;
+          await sql`update message set status='delivered' where id=${offeredMessage}`;
+          const consentEvent = entrada("Sí, me gustaría probarla");
+          const consent=await recibirComercial(consentEvent);
+          expect(await (await offer({dispatchId:consent,decision:"accept"})).json()).toEqual({status:"started"});
+          const [session]=await sql`select id from demo_session where conversation_id=${conversation} and kind='external' and state='active'`;
+          expect(session?.id).toBeTruthy();
+          return { sessionId: String(session!.id), consent, evidence: consentEvent.id };
+        };
+        const confirmar = async (sessionId:string,kind:string) => {
           const [job]=await sql`update zernio_whatsapp_outbox set status='completado'
-            where request_key=${"demo-notice:"+session!.id+":"+kind} returning message_id`;
+            where request_key=${"demo-notice:"+sessionId+":"+kind} returning message_id`;
           expect(job?.message_id).toBeTruthy();
           await sql`update message set status='delivered' where id=${job!.message_id}`;
         };
-        await confirmar("started");
-        await new Promise(resolve => setTimeout(resolve, 1100));
-        await enviar(entrada(closingText));
-        const [closing]=await sql`update dispatch set status='entregado'
-          where demo_session_id=${session!.id} and status='pendiente' returning id`;
-        expect(closing?.id).toBeTruthy();
-        const base={contractVersion:1,organizationId:org,spaceId:"pizza",sessionId:session!.id,operationKey:closing!.id};
-        const request = (body:object) => new Request("http://127.0.0.1/api/bot/demo",{
-          method:"POST",headers:{"content-type":"application/json","x-api-key":process.env.BOT_API_KEY!},body:JSON.stringify({...base,...body}),
-        });
-        expect((await FINANZAS(request({action:"reserve",inputDigest:createHash("sha256").update(closingText).digest("hex")}))).status).toBe(200);
-        expect(await (await GENERAR(request({text:closingText}))).json()).toMatchObject({status:"settled",text:null});
-        await confirmar("ended");
+        const cerrar = async (sessionId:string,text:string) => {
+          await confirmar(sessionId,"started");
+          await new Promise(resolve => setTimeout(resolve, 1100));
+          await enviar(entrada(text));
+          const [closing]=await sql`update dispatch set status='entregado'
+            where demo_session_id=${sessionId} and status='pendiente' returning id`;
+          expect(closing?.id).toBeTruthy();
+          const base={contractVersion:1,organizationId:org,spaceId:"pizza",sessionId,operationKey:closing!.id};
+          const request = (body:object) => new Request("http://127.0.0.1/api/bot/demo",{
+            method:"POST",headers:{"content-type":"application/json","x-api-key":process.env.BOT_API_KEY!},body:JSON.stringify({...base,...body}),
+          });
+          expect((await FINANZAS(request({action:"reserve",inputDigest:createHash("sha256").update(text).digest("hex")}))).status).toBe(200);
+          expect(await (await GENERAR(request({text}))).json()).toMatchObject({status:"settled",text:null});
+          await confirmar(sessionId,"ended");
+        };
+        const previous = previousConsent ? await iniciar("-anterior") : null;
+        if (previous) {
+          await cerrar(previous.sessionId,"Gracias, no quiero continuar");
+          await caducarDemosConversacionales();
+          await new Promise(resolve => setTimeout(resolve, 1100));
+        }
+        const { sessionId, consent } = await iniciar("");
+        if (previous) {
+          const [binding]=await sql`select state from demo_identity_binding where evidence_ref=${previous.evidence}`;
+          expect(binding?.state).toBe("revoked");
+        }
+        await cerrar(sessionId,closingText);
         const [before]=await sql`select commercial_trace_generation from dispatch where id=${consent}`;
         expect(before?.commercial_trace_generation).toBeNull();
         const unrelated = randomUUID();
@@ -921,22 +941,22 @@ describe.skipIf(process.env.DEMO_WA_TEST !== "1")("WhatsApp Zernio firmado, sele
         await caducarDemosConversacionales();
         const [stillBlocked]=await sql`select mode from demo_identity_route r join demo_whatsapp_link l
           on (l.organization_id,l.phone_lookup)=(r.organization_id,r.identity_lookup)
-          where l.external_session_id=${session!.id}`;
+          where l.external_session_id=${sessionId}`;
         expect(stillBlocked?.mode).toBe("blocked");
         await sql`update dispatch set status='descartado' where id=${unrelated}`;
         await caducarDemosConversacionales();
         const [restored]=await sql`select r.mode from demo_identity_route r join demo_whatsapp_link l
           on (l.organization_id,l.phone_lookup)=(r.organization_id,r.identity_lookup)
-          where l.external_session_id=${session!.id}`;
+          where l.external_session_id=${sessionId}`;
         expect(restored?.mode).toBe("commercial");
         await caducarDemosConversacionales();
-        const resumes=await sql`select status,message_ids from dispatch where id=${"resume:"+session!.id}`;
+        const resumes=await sql`select status,message_ids from dispatch where id=${"resume:"+sessionId}`;
         if (outcome === "despedida") {
           expect(resumes).toHaveLength(0);
           return;
         }
         expect(resumes).toEqual([{status:"pendiente",message_ids:[]}]);
-        const resumeId="resume:"+session!.id;
+        const resumeId="resume:"+sessionId;
         const [resumeJob]=await tomarPendientes(1);
         expect(resumeJob?.id).toBe(resumeId);
         expect(await construirEvento(resumeJob!)).toMatchObject({type:"commercial.resume",messages:[]});

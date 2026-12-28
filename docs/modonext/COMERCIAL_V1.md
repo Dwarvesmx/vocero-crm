@@ -1,5 +1,11 @@
 # Comercial V1 · entrega controlada · 2026-11-16
 
+## MOTO-01 · Bandejas administrativas · 2026-12-28
+
+PROBADO en DEV sobre `477b47a`. Pendientes comparte el desplazamiento de Comercial para que el marco no recorte el final del panel. El catálogo separa servicios, revisiones y mantenimiento. Cotizaciones, consultas y pagos abren un expediente individual. Los borradores de consultas y propuestas se conservan en memoria durante la navegación interna. Los contratos de negocio y los datos persistidos conservan su formato.
+
+Validación con `node scripts/test-comercial-isolated.mjs --luk-as02-ui` en Chrome y PostgreSQL descartable. Resolución de consulta y permisos con sesión local. Bandejas con respuestas sintéticas a 360, 390 y 1440 px, temas menta y noche, gestos emulados y altura reducida. Diez pruebas de navegación y editor, TypeScript y ESLint del frontend aprobados. Candidata `2.7.0-moto01.comercial.1`. Pendientes redeploy manual y Android físico. Reversión por imagen a `2.7.0-demo-center.comercial.7`.
+
 2026-11-19 · Piloto INC-01 con un interruptor PROBADO en PostgreSQL aislado (`--inc01-diagnostico`). El ámbito cotejado queda fijo y se admite un evento diagnóstico por entrante real. El mismo entrante se deduplica y el interruptor desactivado recupera el comportamiento habitual. Se conserva la evaluación normal en el evento de auditoría. El evento diagnóstico no es evidencia para el emisor de avisos. Pendiente cotejo en WhatsApp real.
 
 2026-11-19 · INC-01. Experimento temporal de consentimiento PROBADO en PostgreSQL aislado con `node scripts/test-comercial-isolated.mjs --inc01-diagnostico`. Requiere activación explícita, texto supervisado preacordado por hash, ámbito fijo y ventana máxima de 30 minutos. El único evento diagnóstico conserva la decisión normal y la evidencia del entrante. El emisor ordinario no usa ese evento. Sin migraciones. Queda pendiente la comprobación por WhatsApp real.

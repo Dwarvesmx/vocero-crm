@@ -207,6 +207,7 @@ try{
    await page.goto(origin+"/comercial");
    assert.equal((await (await carga).json()).consultas[0]?.proyecto,"Campaña de muestra");
    await page.getByRole("button",{name:/Consultas internas/}).click();
+   await page.getByRole("button",{name:/Abrir consulta/}).click();
    await page.getByRole("heading",{name:"Campaña de muestra"}).waitFor();
    await page.getByRole("button",{name:"Tomar en revisión"}).click();
    await page.getByText("En revisión",{exact:true}).waitFor();
@@ -226,6 +227,8 @@ try{
    await page.getByText(larga,{exact:true}).waitFor();
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
    assert.deepEqual(errors,[]);
+   const { probarBandejas }=await import("./test-bandejas.mjs");
+   await probarBandejas(context,origin);
    console.log("Consultas internas: lectura, toma y resolución mediante sesión real de Vocero en Chrome a 390 px.");
  } else if (process.env.CLIP_TEST === "1") {
    const quote="ui-clip-cotizacion", pedido="ui-clip-pedido";
@@ -240,11 +243,12 @@ try{
    await sql`insert into comercial_cobro_clip(pedido_id,organization_id,intento_id,clip_id,importe,estado,url,expires_at)
      values(${pedido},${org},'bc631b13-bda7-4473-9181-bc43e04dfa28',${publicId},149900,'generado',${link},now()+interval '1 day')`;
 
-   async function abrirCobros() {
+   async function abrirCobros(metodo=/Clip/) {
      const carga=page.waitForResponse(r=>r.url().endsWith("/api/comercial")&&r.request().method()==="GET"&&r.ok());
      await page.goto(origin+"/comercial");
      await carga;
      await page.getByRole("button",{name:"Contrataciones y pagos",exact:true}).click();
+     await page.getByRole("button",{name:/Abrir contratación/}).filter({hasText:metodo}).click();
    }
    await abrirCobros();
    await page.getByText(/Clip · Enlace generado · .*1,499/).waitFor();
@@ -277,23 +281,23 @@ try{
    await sql`insert into comercial_version(id,organization_id,cotizacion_id,version,snapshot)
      select 'ui-manual-version',organization_id,'ui-manual-cotizacion',version,snapshot from comercial_version where cotizacion_id=${quote}`;
    await sql`insert into comercial_pedido(id,organization_id,cotizacion_id,version) values('ui-manual-pedido',${org},'ui-manual-cotizacion',1)`;
-   await abrirCobros();
-   const manual=page.locator("article").filter({hasText:"Pedido ui-manual-pedido"});
+   await abrirCobros(/Método sin registrar/);
+   const manual=page.locator("#pedido-ui-manual-pedido");
    await manual.getByLabel("Estado de pago").selectOption("pagado");
    await manual.getByRole("button",{name:"Guardar cobro",exact:true}).click();
    await page.getByRole("status").filter({hasText:"falta evidencia"}).waitFor();
    await manual.getByLabel("Evidencia revisada (referencia)",{exact:true}).fill("Recibo sintético cotejado");
    await manual.getByRole("button",{name:"Guardar cobro",exact:true}).click();
-   await manual.getByRole("heading",{name:"Pedido ui-manual-pedido · pagado"}).waitFor();
+   await manual.getByText("Pago confirmado",{exact:true}).waitFor();
    console.log("Panel Clip, retorno y cobro manual probados en Chrome con datos sintéticos, a 1440 y 390 px.");
  } else {
  await page.goto(origin+"/comercial");await page.getByRole("heading",{name:"Comercial",exact:true}).waitFor();
  await page.getByRole("button",{name:"Catálogo y extras",exact:true}).click();
- await page.getByText("Herramientas de mantenimiento del catálogo",{exact:true}).click();
+ await page.getByRole("button",{name:"Mantenimiento",exact:true}).click();
  const loaded=page.waitForResponse(r=>r.url().endsWith("/api/comercial")&&r.request().method()==="POST");
  page.once("dialog",dialog=>dialog.accept());
  await page.getByRole("button",{name:"Cargar catálogo V3"}).click();const seed=await loaded;assert.equal(seed.status(),200,await seed.text());
- await page.getByText("Herramientas de mantenimiento del catálogo",{exact:true}).click();
+ await page.getByRole("button",{name:"Servicios",exact:true}).click();
  const moto=process.env.MOTO_ONLY==="1";
  const dir=resolve("../tmp/moto01-evidencia");
  async function captura(nombre,width,height){
@@ -308,6 +312,7 @@ try{
    const buscador=page.getByRole("searchbox",{name:"Buscar concepto"});
    await buscador.fill("web");
    await page.getByRole("button",{name:"Editar web",exact:true}).waitFor();
+   await page.getByText(/^Filtros ·/).click();
    await page.getByLabel("Tipo de concepto").selectOption("extra");
    await page.getByRole("button",{name:"Editar web",exact:true}).waitFor({state:"hidden"});
    await page.getByLabel("Tipo de concepto").selectOption("");
@@ -337,7 +342,7 @@ try{
    await captura("editor-revision",1440,1000);
  }
  await page.getByRole("button",{name:"Guardar borrador",exact:true}).click();
- await page.getByText("Revisiones de fichas comerciales",{exact:true}).click();
+ await page.getByRole("button",{name:"Revisiones",exact:true}).click();
  await page.getByRole("button",{name:"Aprobar y publicar v1",exact:true}).waitFor();
  assert.equal((await sql`select data->>'precioEstado' as estado from comercial_catalogo where organization_id=${org} and id='web'`)[0].estado,"orientativo");
  if(moto){
@@ -356,13 +361,14 @@ try{
    await sql`insert into comercial_version(id,organization_id,cotizacion_id,version,snapshot) values('ui-moto-version',${org},${quote},1,${sql.json({unico:149900,mensual:0,moneda:"MXN",conceptos:[],especial:"Sitio de taller",condiciones:"Servicio sintético"})})`;
    await sql`insert into comercial_pedido(id,organization_id,cotizacion_id,version) values('ui-moto-pedido',${org},${quote},1)`;
    await page.reload();
-   await page.getByRole("heading",{name:"Sitio de taller"}).waitFor();
+   await page.getByRole("button",{name:/Sitio de taller/}).click();
    await page.getByRole("article").getByText("Aceptada",{exact:true}).waitFor();
    await captura("cotizaciones",390,844);
    await page.getByRole("button",{name:"Contrataciones y pagos",exact:true}).click();
-   await page.locator("article span").filter({hasText:/^Pendiente de pago$/}).waitFor();
+   await page.getByRole("button",{name:/Abrir contratación/}).waitFor();
    await captura("contrataciones",390,844);
    await page.getByRole("button",{name:"Catálogo y extras",exact:true}).click();
+   await page.getByRole("button",{name:"Servicios",exact:true}).click();
    await page.getByRole("button",{name:"Nuevo concepto",exact:true}).click();
    await page.getByLabel("Nombre comercial",{exact:true}).fill("Soporte sintético");
    await page.getByLabel("Descripción comercial",{exact:true}).fill("Servicio de prueba");

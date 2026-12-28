@@ -8,14 +8,15 @@ import {calcular,propuestaSchema,type Producto} from '@/server/comercial/contrac
 const producto:Producto={id:'web',nombre:'Página',descripcion:'Información completa',tipo:'producto',caracteristicas:[],exclusiones:[],unico:149900,mensual:0,precioEstado:'aprobado',limites:{},compatibles:[],activo:true,condiciones:'Alcance'};
 const snapshot=calcular(propuestaSchema.parse({conceptos:[{productoId:'web',cantidad:1}]}),[producto]);
 describe('Navegación de cotizaciones',()=>{
- it('abre por defecto la lista y conserva el formulario de creación oculto',()=>{
-  const html=renderToStaticMarkup(createElement(ComercialPanel));
-  expect(navegacionInicial.panel).toBe('lista');expect(html).toContain('Buscar por folio, cliente o proyecto');
-  expect(html).toContain('No hay cotizaciones todavía.');expect(html).toContain('Nueva cotización');
-  expect(html).toMatch(/<div hidden=""[^>]*><section[^>]*><h2>Nueva cotización<\/h2>/);
+ it('distingue la carga inicial de una bandeja vacía',()=>{
+  const html=renderToStaticMarkup(createElement(ComercialPanel,{timezone:"America/Mexico_City"}));
+  expect(navegacionInicial.panel).toBe('lista');
+  expect(html).toContain("Cargando información comercial");
+  expect(html).not.toContain("No hay cotizaciones todavía.");
+  expect(html).not.toContain("0 de 0 conceptos");
  });
  it('mantiene un panel desplazable y el botón después del contenido del editor',()=>{
-  const panel=renderToStaticMarkup(createElement(ComercialPanel));
+  const panel=renderToStaticMarkup(createElement(ComercialPanel,{timezone:"America/Mexico_City"}));
   expect(panel).toMatch(/<section aria-label="Panel comercial" class="[^"]*h-full[^"]*overflow-y-auto/);
   const editor=renderToStaticMarkup(createElement(PropuestaEditor,{productos:[producto],busy:false,guardar:()=>{}}));
   expect(editor.indexOf('Conceptos especiales solicitados')).toBeLessThan(editor.indexOf('Promoción administrativa'));

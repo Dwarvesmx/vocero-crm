@@ -5,6 +5,10 @@ import { RESOLUCION_CONSULTA_MAX } from "@/lib/comercial-consultas";
 import { urlDeConversacion } from "@/lib/avisos-sistema";
 import { Button } from "@/components/ui/button";
 
+import { Input } from "@/components/ui/input";
+import { EtiquetaEstado, textoBusqueda } from "./catalogo-lista";
+import { FilaComercial } from "./fila";
+
 const estados = {
   pendiente:"Pendiente",en_revision:"En revisión",requiere_informacion:"Requiere información",
   resuelta:"Resolución emitida",comunicada:"Comunicada al cliente",
@@ -36,10 +40,10 @@ const tipos: Record<string,string> = {
   facilidades:"Facilidades de pago", descuento:"Descuento", condiciones:"Condiciones especiales",
 };
 
-function Consulta({consulta:c,busy,enviar,timezone}:{
+function Consulta({consulta:c,busy,enviar,timezone,respuesta,setRespuesta}:{
+  respuesta:string;setRespuesta:(texto:string)=>void;
   consulta:ConsultaComercial;busy:boolean;timezone:string;enviar:(cmd:Record<string,unknown>)=>Promise<boolean>;
 }) {
-  const [respuesta,setRespuesta]=useState("");
   const longitud=respuesta.trim().length;
   const excedida=longitud>RESOLUCION_CONSULTA_MAX;
   const fecha=(iso:string)=>new Date(iso).toLocaleString("es-MX",{dateStyle:"medium",timeStyle:"short",timeZone:timezone});
@@ -56,11 +60,20 @@ function Consulta({consulta:c,busy,enviar,timezone}:{
     <p className="text-xs text-muted-foreground">
       Folio <span className="break-all font-mono">{c.id}</span> · {tipos[c.tipo]??c.tipo}
     </p>
-    <p className="text-sm">{c.consulta}</p>
-    {!!c.ampliaciones?.length&&<ul className="space-y-1 border-l pl-3 text-sm">
-      {c.ampliaciones.map((texto,i)=><li key={i}>Ampliación · {texto}</li>)}
-    </ul>}
-    {!!c.materialesVinculados&&<a className="text-sm text-primary underline" href={urlDeConversacion(c.conversationId)}>Ver material en la conversación ({c.materialesVinculados})</a>}
+    <details open={!c.informacionNueva||!c.ampliaciones?.length}>
+      <summary className="font-semibold">Solicitud principal</summary>
+      <p className="whitespace-pre-wrap text-sm">{c.consulta}</p>
+    </details>
+    <a className="inline-block text-sm font-medium underline decoration-primary underline-offset-4" href={urlDeConversacion(c.conversationId)}>Abrir conversación</a>
+    {!!c.ampliaciones?.length&&<section className="space-y-2 border-l-2 border-primary pl-3 text-sm">
+      <p className="whitespace-pre-wrap">Ampliación · {c.ampliaciones.at(-1)}</p>
+      {c.ampliaciones.length>1&&<details>
+        <summary>Ampliaciones anteriores ({c.ampliaciones.length-1})</summary>
+        {c.ampliaciones.slice(0,-1).map((texto,i)=><p className="whitespace-pre-wrap py-1" key={i}>{texto}</p>)}
+      </details>}
+    </section>}
+    {!!c.materialesVinculados&&<a className="text-sm font-medium underline decoration-primary underline-offset-4" href={urlDeConversacion(c.conversationId)}>Ver material en la conversación ({c.materialesVinculados})</a>}
+    <h3 className="border-t pt-3 font-semibold">Comunicación y referencias</h3>
     <p className="text-sm text-muted-foreground">{c.seguimientoSolicitado
       ? c.seguimientoVigente===false ? "No hay permiso vigente para un aviso nuevo."
         : "Solicitud de aviso registrada. El permiso se vuelve a comprobar al despachar."
@@ -96,18 +109,49 @@ function Consulta({consulta:c,busy,enviar,timezone}:{
   </article>;
 }
 
-export function ConsultasComerciales({consultas,busy,enviar,timezone}:{
+export function ConsultasComerciales({consultas,busy,enviar,timezone,seleccion,abrir}:{
+  seleccion:string|null; abrir:(id:string|null)=>void;
   consultas:ConsultaComercial[];busy:boolean;timezone:string;enviar:(cmd:Record<string,unknown>)=>Promise<boolean>;
 }) {
-  const [soloPendientes,setSoloPendientes]=useState(false);
+  const [soloPendientes,setSoloPendientes]=useState(true);
+  const [busqueda,setBusqueda]=useState("");
+  const [borradores,setBorradores]=useState<Record<string,string>>({});
+  const actual=consultas.find(c=>c.id===seleccion);
+  if (seleccion) return <section className="space-y-3">
+    <Button variant="outline" onClick={()=>abrir(null)}>Volver a consultas</Button>
+    {actual ? <Consulta key={actual.id} consulta={actual} busy={busy} enviar={enviar} timezone={timezone}
+      respuesta={borradores[actual.id]??""}
+      setRespuesta={texto=>setBorradores(prev=>({...prev,[actual.id]:texto}))}/>
+      : <p>La consulta ya no está disponible en esta bandeja.</p>}
+  </section>;
+
   const pendientes=consultas.filter(requiereAccionConsulta);
-  const visibles=soloPendientes?pendientes:[...pendientes,...consultas.filter(c=>!requiereAccionConsulta(c))];
+  const termino=textoBusqueda(busqueda);
+  const visibles=(soloPendientes?pendientes:consultas).filter(c=>
+    textoBusqueda([c.id,c.cliente,c.proyecto,c.consulta,tipos[c.tipo]??c.tipo,estados[c.estado],
+      c.presupuesto,c.respuesta,...(c.ampliaciones??[])].join(" ")).includes(termino));
   return <section aria-label="Consultas internas" className="space-y-3">
-    {consultas.length>0&&<label className="flex items-center gap-2 text-sm">
-      <input type="checkbox" checked={soloPendientes} onChange={e=>setSoloPendientes(e.target.checked)} />
-      Solo consultas que requieren acción ({pendientes.length})
-    </label>}
-    {visibles.length ? visibles.map(c=><Consulta key={c.id} consulta={c} timezone={timezone} busy={busy} enviar={enviar}/>) :
-      <p className="text-sm text-muted-foreground">{soloPendientes?"Aún no hay consultas que requieran acción.":"Aún no hay consultas internas."}</p>}
+    <div className="grid items-center gap-2 sm:grid-cols-2">
+      <Input className="h-11" type="search" aria-label="Buscar consulta" placeholder="Cliente, proyecto, folio o contenido"
+        value={busqueda} onChange={e=>setBusqueda(e.target.value)}/>
+      <label className="flex min-h-11 items-center gap-2 text-sm">
+        <input type="checkbox" className="size-5" checked={soloPendientes} onChange={e=>setSoloPendientes(e.target.checked)} />
+        Solo consultas que requieren acción ({pendientes.length})
+      </label>
+    </div>
+    {visibles.length ? <div className="divide-y rounded-xl border bg-card">
+      {visibles.map(c=><FilaComercial key={c.id} titulo={c.proyecto||tipos[c.tipo]||c.tipo}
+        cliente={c.cliente||"Prospecto"} accion="Abrir consulta" abrir={()=>abrir(c.id)}
+        referencia={new Date(c.actualizadaEn??c.creadaEn).toLocaleString("es-MX",{dateStyle:"short",timeStyle:"short",timeZone:timezone})}
+        estado={<>
+          <EtiquetaEstado tono={requiereAccionConsulta(c)?"ambar":"neutro"}>{estados[c.estado]}</EtiquetaEstado>
+          {c.informacionNueva&&<EtiquetaEstado tono="azul">Información nueva</EtiquetaEstado>}
+          {c.seguimientoSolicitado&&["bloqueado","fallido","incierto","failed"].includes(c.estadoAviso??"")&&
+            <EtiquetaEstado tono="ambar">Revisar aviso</EtiquetaEstado>}
+        </>}>
+        <span className="line-clamp-2"><strong>{tipos[c.tipo]??c.tipo}</strong> · {c.ampliaciones?.at(-1)??c.consulta}</span>
+      </FilaComercial>)}
+    </div> : <p className="text-sm text-muted-foreground">{termino?"Sin coincidencias.":soloPendientes?
+      "Aún no hay consultas que requieran acción.":"Aún no hay consultas internas."}</p>}
   </section>;
 }

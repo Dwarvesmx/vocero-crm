@@ -19,7 +19,10 @@ try{
  const org=member.organization_id;
  await sql`insert into contact(id,organization_id,wa_identity,name) values('ui-contact',${org},'525500000000','Cliente sintético')`;
  await sql`insert into conversation(id,organization_id,contact_id) values('ui-conv',${org},'ui-contact')`;
- if (process.env.ADMIN_EXEC_UI === "1") {
+ if (process.env.REVISIONES_UI === "1") {
+   const { probarBandejas }=await import("./test-bandejas.mjs");
+   await probarBandejas(context,origin,true);
+ } else if (process.env.ADMIN_EXEC_UI === "1") {
    neaIndisponible=createServer((req,res)=>{
      req.resume();
      setTimeout(()=>res.writeHead(503).end(),800);
@@ -353,7 +356,7 @@ try{
  }
  await page.getByRole("button",{name:"Aprobar y publicar v1",exact:true}).click();
  await page.getByRole("button",{name:"Confirmar publicación",exact:true}).click();
- await page.getByText(/Página web · v1 · Publicada/).waitFor();
+ await page.getByText("Publicada v1",{exact:true}).filter({visible:true}).waitFor();
  if(moto){
    const quote="9fab132c-2dea-4e72-95fb-03f93f1f68df";
    await sql`insert into message(id,organization_id,conversation_id,direction,text) values('ui-moto-aceptacion',${org},'ui-conv','in','Acepto la cotización aprobada')`;
@@ -432,6 +435,7 @@ try{
  const anonymous=await browser.newContext();assert.equal((await anonymous.request.get(origin+"/api/comercial")).status(),401);await anonymous.close();
  assert.deepEqual(errors,[]);
  if(process.env.LUK_AS02_UI==="1")console.log("Consultas internas: permisos y CSRF comprobados.");
+ else if(process.env.REVISIONES_UI==="1")console.log("Revisiones y permisos comprobados.");
  else if(process.env.MOTO_ONLY==="1")console.log("UI real: borrador y publicación de ficha MOTO-01, permisos y CSRF aprobados.");
  else if(process.env.CLIP_TEST!=="1")console.log("UI real: catálogo → aprobación v2 → aceptación → contratación → enlace → pago con evidencia; permisos/CSRF y capturas 1440/390 aprobados.");
  await context.close();

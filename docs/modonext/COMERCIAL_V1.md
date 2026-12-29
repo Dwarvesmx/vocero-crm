@@ -1,5 +1,11 @@
 # Comercial V1 · entrega controlada · 2026-11-16
 
+## MOTO-01 · Revisiones agrupadas · 2026-12-28
+
+PROBADO en DEV sobre `427d427`. Una fila por ID, búsqueda por nombre, código o familia y acceso al historial. Publicados y Pendientes coinciden si existe una revisión posterior a la publicada. Sin ficha permite preparar la primera revisión sobre un concepto existente. Solo la última revisión privada vigente ofrece publicación, con la confirmación y validaciones originales.
+
+`node scripts/test-comercial-isolated.mjs --browser --ui-only --revisiones-ui` comprobó filtros, historial, cancelación, retorno al buscador, concepto sin ficha y permisos con sesión local y datos sintéticos a 360, 390 y 1440 px. TypeScript y ESLint aprobados. Candidata `2.7.0-moto01.comercial.2`. Reversión manual a `2.7.0-moto01.comercial.1`. Inventario y propuestas comerciales privadas en el expediente local LUK_AS01 del starter.
+
 ## MOTO-01 · Bandejas administrativas · 2026-12-28
 
 PROBADO en DEV sobre `477b47a`. Pendientes comparte el desplazamiento de Comercial para que el marco no recorte el final del panel. El catálogo separa servicios, revisiones y mantenimiento. Cotizaciones, consultas y pagos abren un expediente individual. Los borradores de consultas y propuestas se conservan en memoria durante la navegación interna. Los contratos de negocio y los datos persistidos conservan su formato.

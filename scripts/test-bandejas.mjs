@@ -30,9 +30,16 @@ function muestra() {
       estado:"recibido",importe:149900,importe_declarado:null,created_at:fecha,referencia:"REFMX1003"}]};
 }
 
-export async function probarBandejas(context,origin) {
+export async function probarBandejas(context,origin,soloRevisiones=false) {
   assert.equal(origin,"http://127.0.0.1:55547");
   const datos=muestra();
+  if(soloRevisiones){
+    for(const i of [0,1]){
+      const data=datos.productos[i];
+      datos.fichas.push({producto_id:data.id,data,revision:2,publicada_at:"2026-12-01"});
+    }
+    datos.fichas.push({producto_id:"web-1",data:datos.productos[0],revision:3,publicada_at:null});
+  }
   for(const width of [360,390,1440]){
     const tema=width===390?"noche":"menta";
     await context.addCookies([{url:origin,name:"vocero-apariencia",value:encodeURIComponent(JSON.stringify({
@@ -87,6 +94,43 @@ export async function probarBandejas(context,origin) {
     await panel.getByText("El catálogo está vacío.").waitFor();
     fase="lista";
     await page.reload({waitUntil:"domcontentloaded"});
+    if(soloRevisiones){
+      await boton("Nueva cotización").waitFor();
+      await abrir("Catálogo y extras");
+      await abrir("Revisiones");
+      const region=page.getByRole("region",{name:"Revisiones de fichas comerciales"});
+      const filas=region.getByRole("listitem");
+      assert.equal(await filas.count(),49);
+      await foto("agrupadas");await final();
+      await abrir("Publicados · 2");
+      assert.equal(await filas.count(),2);
+      assert.equal(await boton(/Aprobar y publicar/).count(),1);
+      await abrir("Pendientes · 34");
+      assert.equal(await filas.count(),34);
+      const buscar=region.getByRole("searchbox");
+      await buscar.fill("web-1");
+      const primera=filas.first();
+      await primera.getByText("Historial (3)").click();
+      await primera.getByText(/v1 · Borrador anterior/).click();
+      await primera.getByText("Revisar versión anterior").waitFor();
+      await foto("historial");
+      await abrir("Aprobar y publicar v3");
+      await boton("Confirmar publicación").waitFor();
+      await abrir("Cancelar");
+      await primera.getByRole("button",{name:"Revisar ficha",exact:true}).click();
+      await abrir("Cerrar");
+      assert.equal(await buscar.inputValue(),"web-1");
+      await buscar.clear();
+      await abrir("Sin ficha · 14");
+      assert.equal(await filas.count(),14);
+      await filas.first().getByRole("button",{name:"Preparar ficha"}).click();
+      assert.equal(await panel.getByLabel("Código comercial",{exact:true}).inputValue(),"web-36");
+      await abrir("Cerrar");
+      assert.deepEqual(errores,[]);
+      await page.close();
+      console.log("Revisiones agrupadas",width,tema);
+      continue;
+    }
     await boton(/Abrir cotización MX1001/).waitFor();
     assert.equal(await page.locator("html").getAttribute("data-tema"),tema);
     await boton(/Abrir cotización MX1001/).getByText("Precio pendiente",{exact:true}).waitFor();

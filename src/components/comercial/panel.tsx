@@ -10,7 +10,8 @@ import { PropuestaEditor } from './propuesta-editor';
 import {mxnACentavos} from '@/lib/mxn';
 import { urlDeConversacion } from "@/lib/avisos-sistema";
 import type { Comando, Producto, Propuesta, Snapshot } from "@/server/comercial/contracts";
-import { CatalogoEditor, ResumenFicha, importeFicha } from "./catalogo-editor";
+import { Revisiones } from "./revisiones";
+import { CatalogoEditor, importeFicha } from "./catalogo-editor";
 import { CatalogoLista, EtiquetaEstado, textoBusqueda, type RevisionFicha } from "./catalogo-lista";
 import { ConsultasComerciales, requiereAccionConsulta, type ConsultaComercial } from "./consultas";
 
@@ -59,7 +60,6 @@ export function ComercialPanel({pedidoInicial,timezone}: {pedidoInicial?: string
   const [consulta,setConsulta]=useState<string|null>(null);
   const [pedido,setPedido]=useState<string|null>(pedidoInicial??null);
   const [catalogo,setCatalogo]=useState("Servicios");
-  const [buscarRevision,setBuscarRevision]=useState("");
   const panel=useRef<HTMLElement>(null);
   const posiciones=useRef(new Map<string,number>());
   const pantalla = vista==="Cotizaciones y aprobaciones" ? navegacion.panel :
@@ -96,7 +96,6 @@ export function ComercialPanel({pedidoInicial,timezone}: {pedidoInicial?: string
   const [mensaje,setMensaje] = useState(""); const [busy,setBusy] = useState(false);
   const [previaCatalogo,setPreviaCatalogo] = useState<Producto[] | null>(null);
   const [confirmarCatalogo,setConfirmarCatalogo] = useState(false);
-  const [publicarFicha,setPublicarFicha] = useState<RevisionFicha | null>(null);
   const [historialActual,setDetalle] = useState<Datos | null>(null);
   const detalle=historialActual?.cotizaciones.some(q=>q.id===navegacion.seleccion)?historialActual:null;
   const [contactos,setContactos] = useState<Record<string,string>>({});
@@ -170,7 +169,6 @@ export function ComercialPanel({pedidoInicial,timezone}: {pedidoInicial?: string
     return (!estadoPago || p.estado === estadoPago) &&
       textoBusqueda([p.id, p.cotizacion_id, p.spei?.referencia, q?.folio, q && contactos[q.contact_id], q && proyecto(q), q?.snapshot.especial].join(" ")).includes(textoBusqueda(buscarPago));
   });
-  const revisionesVisibles=revisiones.filter(f=>textoBusqueda(f.producto_id+" "+f.data.nombre).includes(textoBusqueda(buscarRevision)));
   const cerrarEditor = () => { setEditor(null); limpiarSucio('ficha'); };
   const volverAPagos=()=>{
     setPedido(null);
@@ -202,7 +200,7 @@ export function ComercialPanel({pedidoInicial,timezone}: {pedidoInicial?: string
         {["Servicios","Revisiones","Mantenimiento"].map(item=>
           <Button key={item} variant="ghost" aria-pressed={catalogo===item}
             className="flex-1 rounded-none border-b-2 border-transparent px-1 text-xs aria-pressed:border-primary aria-pressed:font-bold sm:flex-none sm:px-4 sm:text-sm"
-            onClick={()=>{setCatalogo(item);setPublicarFicha(null);}}>{item}</Button>)}
+            onClick={()=>{setCatalogo(item);}}>{item}</Button>)}
       </nav>}
       <div hidden={!!editor||catalogo!=="Servicios"}><CatalogoLista productos={datos.productos} revisiones={revisiones} busy={busy} editar={setEditor}
         nuevo={()=>setEditor({id:"",nombre:"",descripcion:"",tipo:"producto",caracteristicas:[],exclusiones:[],unico:null,mensual:null,precioEstado:"pendiente",limites:{},compatibles:[],activo:true,condiciones:""})} /></div>
@@ -221,25 +219,10 @@ export function ComercialPanel({pedidoInicial,timezone}: {pedidoInicial?: string
           <Button disabled={busy||!confirmarCatalogo} onClick={async()=>{if(await enviar({action:'conciliar_catalogo',esperado:previaCatalogo,confirmar:true})){setPreviaCatalogo(null);setConfirmarCatalogo(false);}}}>Aplicar cambios revisados</Button>
         </div>}
       </section>}
-      {!editor && catalogo==="Revisiones" && <section className="divide-y rounded-xl border bg-card p-3">
-        <h2 className="pb-2 font-semibold">Revisiones de fichas comerciales</h2>
-        <Input type="search" aria-label="Buscar revisión" placeholder="Nombre o código" value={buscarRevision}
-          onChange={e=>{setBuscarRevision(e.target.value);setPublicarFicha(null);}}/>
-        {!revisionesVisibles.length&&<p className="py-3">{revisiones.length?"Sin coincidencias.":"Sin revisiones."}</p>}
-        {revisionesVisibles.map(f => <div key={`${f.producto_id}:${f.revision}`} className="space-y-3 py-3">
-          <div className="flex flex-wrap items-center gap-2"><span className="min-w-0 basis-full break-words text-sm sm:flex-1">{f.producto_id} · {f.data.nombre} · v{f.revision} · {f.publicada_at ? "Publicada" : "Borrador"}</span>
-          {!f.publicada_at && <><Button variant="outline" className="min-h-11 px-2 text-xs sm:text-sm" onClick={()=>{setPublicarFicha(null);setEditor(f.data);}}>Revisar ficha</Button>
-            {!revisiones.some(r => r.producto_id === f.producto_id && r.revision > f.revision) &&
-              <Button className="min-h-11 px-2 text-xs sm:text-sm" disabled={busy} onClick={()=>setPublicarFicha(f)}>Aprobar y publicar v{f.revision}</Button>}</>}
-          </div>
-          {publicarFicha?.producto_id === f.producto_id && publicarFicha.revision === f.revision && <section className="space-y-3 border-t pt-3" aria-label="Confirmar publicación">
-            <ResumenFicha producto={f.data}/>
-            <p className="text-sm text-muted-foreground">Versión vigente: {datos.productos.find(p => p.id === f.producto_id)?.ficha?.version ?? "sin ficha publicada"}. Lukas usará la revisión v{f.revision} al publicarla.</p>
-            <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={()=>setPublicarFicha(null)}>Cancelar</Button>
-              <Button disabled={busy} onClick={async()=>{if(await enviar({action:"ficha_publicar",productoId:f.producto_id,revision:f.revision}))setPublicarFicha(null);}}>Confirmar publicación</Button></div>
-          </section>}
-        </div>)}
-      </section>}
+      {catalogo==="Revisiones" && <div hidden={!!editor}>
+        <Revisiones productos={datos.productos} revisiones={revisiones} busy={busy} editar={setEditor}
+          publicar={f=>enviar({action:"ficha_publicar",productoId:f.producto_id,revision:f.revision})}/>
+      </div>}
       {editor && <CatalogoEditor key={editor.id || "nueva"} producto={editor} productos={datos.productos}
         codigos={[...datos.productos.map(p => p.id), ...revisiones.map(r => r.producto_id)]}
         revision={revisiones.find(r=>r.producto_id===editor.id && r.data===editor && !r.publicada_at)?.revision}

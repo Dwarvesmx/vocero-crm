@@ -47,7 +47,9 @@ try{
   if(count.n!==journal.entries.length||sentinel.name!=="Registro previo sintético")throw Error("Migración no conserva base");
   console.log(`Última migración aplicada y reejecutada; journal ${count.n}, fila previa conservada.`);
  }finally{await sql.end();}
- if(process.argv.includes("--luk-as02-modelo")){
+ if(process.argv.includes("--voc-mcp")){
+  ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/vocero-mcp.integration.test.ts"],{...local,VOC_PRUEBA_LOTE:process.env.VOC_PRUEBA_LOTE??""});
+ } else if(process.argv.includes("--luk-as02-modelo")){
   ejecutar(process.execPath,["node_modules/vitest/vitest.mjs","run","tests/unit/comercial-postgres.integration.test.ts","-t","Asesor: modelo autónomo real"],{
    ...local,COMERCIAL_REAL_CASES:"perfumes_luk_as02",COMERCIAL_REAL_MODEL:process.env.COMERCIAL_FOCAL ? process.env.COMERCIAL_REAL_MODEL : "z-ai/glm-5.3-flash",
    COMERCIAL_FOCAL:process.env.COMERCIAL_FOCAL??"",

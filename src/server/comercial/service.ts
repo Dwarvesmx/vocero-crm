@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { verificarPublicacion, type Delegacion } from "./delegacion";
+import { identidad as servicioCodex } from "../operaciones/identidad";
 import type { TransactionSql } from "postgres";
 import { getSql } from "@/lib/db";
 import { mxnACentavos } from "@/lib/mxn";
@@ -53,6 +55,16 @@ async function contexto(sql: TransactionSql, actor: Actor, conversationId: strin
       and not exists(select 1 from demo_session s where s.organization_id=c.organization_id and s.conversation_id=c.id and s.kind='external' and s.state='active')`;
   if (!c) throw new ComercialError("conversacion_no_disponible",404);
   return c;
+}
+export async function leerFichas(organizationId:string) {
+  habilitado();
+  return getSql().begin(async sql => {
+    await sql`set transaction isolation level repeatable read, read only`;
+    const productos = await catalogo(sql, organizationId);
+    const fichas = await sql`select producto_id, revision, data, publicada_at from comercial_ficha_revision
+      where organization_id=${organizationId} order by producto_id, revision desc`;
+    return {productos, fichas};
+  });
 }
 async function catalogo(sql: TransactionSql, org: string) {
   const rows = await sql`select c.data,f.revision,f.ficha from comercial_catalogo c
@@ -412,9 +424,14 @@ export async function comercialLeer(actor: Actor, conversationId?: string, cotiz
   });
 }
 
-export async function comercialEjecutar(actor: Actor, input: Comando) {
+export async function comercialEjecutar(actor: Actor, input: Comando, delegacion?:Delegacion) {
   habilitado();
   const cmd = comandoSchema.parse(input);
+  if (delegacion || actor.userId === servicioCodex) {
+    if (!delegacion || actor.userId !== servicioCodex ||
+        (cmd.action !== "ficha_borrador" && cmd.action !== "ficha_publicar"))
+      throw new ComercialError("sin_permiso",403);
+  }
   if (cmd.action === "clip_enlace" || cmd.action === "clip_enlace_automatico" || cmd.action === "clip_estado") return ejecutarClip(actor, cmd);
   if (cmd.action === 'solicitar_aprobacion' && cmd.eventoDiagnosticoId) exigirAdmin(actor);
   if (actor.userId) exigirAdmin(actor);
@@ -532,6 +549,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
         where organization_id=${org} and producto_id=${id} order by revision desc limit 1`;
       if (cmd.action === "ficha_borrador") {
         const revision = Number(ultima?.revision ?? 0) + 1;
+        if (delegacion && revision-1 !== delegacion.base) throw new ComercialError("revision_ficha_no_vigente");
         await sql`insert into comercial_ficha_revision(organization_id,producto_id,revision,data)
           values(${org},${id},${revision},${JSON.stringify(cmd.producto)}::jsonb)`;
         result = { producto: id, revision, publicada: false };
@@ -546,6 +564,7 @@ export async function comercialEjecutar(actor: Actor, input: Comando) {
             ficha.promocion.descuento > Math.min(p.unico ?? 0, ficha.independiente?.unico ?? Infinity))))
           throw new ComercialError("condiciones_ficha_invalidas",422);
         const existentes = await catalogo(sql,org);
+        if (delegacion) verificarPublicacion(p,existentes);
         if ([...ficha.incluyeIds, ...p.compatibles].some(ref => ref === id || !existentes.some(item => item.id === ref && item.activo)))
           throw new ComercialError("referencia_ficha_invalida",422);
         // El catálogo base conserva el contrato que leen las imágenes anteriores.
